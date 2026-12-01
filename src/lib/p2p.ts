@@ -98,6 +98,25 @@ function waitBufferLow(dc: RTCDataChannel): Promise<void> {
 const descToJson = (d: RTCSessionDescription | RTCSessionDescriptionInit | null) => (d ? { type: d.type, sdp: d.sdp } : null);
 
 // ---------------------------------------------------------------------------
+// Resumable transfer protocol (data channel messages)
+//   receiver -> sender : {t:'resume', i, off}   on every (re)open; the receiver is authoritative
+//   sender -> receiver : {t:'file', i, name, size, type, resume}, binary chunks, {t:'end', i}, {t:'done'}
+//   receiver -> sender : {t:'ackoff', n} every ~4 MiB of persisted data (global offset), {t:'ack'} at the very end
+// Signalling payloads for offer/answer/ice are wrapped with an attempt counter so stale ones can be ignored.
+// ---------------------------------------------------------------------------
+export const RESUME_WINDOW_MS = 120_000;
+const RECONNECT_OPEN_TIMEOUT_MS = 15_000;
+const ACK_EVERY = 4 * 1024 * 1024;
+const FATAL_STATUS = new Set([401, 403, 404, 429]);
+
+const statusOf = (e: any): number | undefined => (e && !(e instanceof P2PError) && typeof e.status === 'number' ? e.status : undefined);
+const isFatal = (e: any) => {
+  if (e instanceof P2PError) return e.code === 'ABORTED' || e.code === 'DECLINED' || e.code === 'FAILED';
+  const st = statusOf(e);
+  return st !== undefined && FATAL_STATUS.has(st);
+};
+
+// ---------------------------------------------------------------------------
 // Sender
 // ---------------------------------------------------------------------------
 export interface SendP2POptions {
@@ -109,28 +128,66 @@ export interface SendP2POptions {
   onStatus: (s: 'waiting' | 'connecting' | 'sending') => void;
   onProgress: (fileIndex: number, totalPercent: number) => void;
   isAborted: () => boolean;
+  onReconnecting?: (info: { attempt: number; secondsLeft: number }) => void;
+  onResumed?: () => void;
+  resumeWindowMs?: number; // how long to keep trying to reconnect after a drop (default RESUME_WINDOW_MS)
+}
+
+interface SendSession {
+  attempt: number;
+  pc: RTCPeerConnection;
+  dc: RTCDataChannel | null;
+  remoteSet: boolean;
+  pendingIce: RTCIceCandidateInit[];
+  opened: ReturnType<typeof deferred<void>>;
+  resume: ReturnType<typeof deferred<{ i: number; off: number }>>;
+  drop: ReturnType<typeof deferred<never>>;
+  dead: boolean;
+  live: boolean;
 }
 
 export async function sendFilesP2P(opts: SendP2POptions): Promise<void> {
   const { files, signal, registry, tid } = opts;
-  let pc: RTCPeerConnection | null = null;
-  let dc: RTCDataChannel | null = null;
-  let remoteSet = false;
-  const pendingIce: RTCIceCandidateInit[] = [];
+  const windowMs = opts.resumeWindowMs ?? RESUME_WINDOW_MS;
   const accept = deferred<void>();
   const ack = deferred<void>();
   const failure = deferred<never>();
+  accept.promise.catch(() => {});
+  ack.promise.catch(() => {});
+  failure.promise.catch(() => {}); // avoid unhandled rejection noise
   let finished = false;
+  let attempt = 0;
+  let cur: SendSession | null = null;
+  let confirmed = 0; // largest global offset the receiver confirmed as persisted
+  let streaming = false;
+  let deadline: number | null = null;
+  let lastPct = 0;
+  let pollTimer: ReturnType<typeof setInterval> | null = null;
+
+  const total = files.reduce((n, f) => n + f.size, 0) || 1;
+  const startOf = (i: number) => files.slice(0, i).reduce((n, f) => n + f.size, 0);
+
+  const destroy = (s: SendSession | null) => {
+    if (!s) return;
+    s.dead = true;
+    try {
+      if (s.dc) {
+        s.dc.onopen = s.dc.onclose = s.dc.onerror = s.dc.onmessage = null;
+        s.dc.close();
+      }
+    } catch {}
+    try {
+      s.pc.onicecandidate = null;
+      s.pc.onconnectionstatechange = null;
+      s.pc.close();
+    } catch {}
+  };
 
   const cleanup = () => {
     finished = true;
+    if (pollTimer) clearInterval(pollTimer);
     registry.off(tid);
-    try {
-      dc?.close();
-    } catch {}
-    try {
-      pc?.close();
-    } catch {}
+    destroy(cur);
   };
 
   registry.on(tid, async (type, payload) => {
@@ -138,24 +195,138 @@ export async function sendFilesP2P(opts: SendP2POptions): Promise<void> {
       if (type === 'accept') accept.resolve();
       else if (type === 'decline') accept.reject(new P2PError('DECLINED', 'The other device declined the transfer.'));
       else if (type === 'cancel') failure.reject(new P2PError('ABORTED', 'The other device cancelled.'));
-      else if (type === 'answer' && pc) {
-        await pc.setRemoteDescription(payload);
-        remoteSet = true;
-        for (const c of pendingIce.splice(0)) await pc.addIceCandidate(c).catch(() => {});
+      else if (type === 'answer') {
+        const s = cur;
+        if (!s || s.dead || !payload || (payload.a ?? 0) < attempt) return;
+        await s.pc.setRemoteDescription(payload.d);
+        s.remoteSet = true;
+        for (const c of s.pendingIce.splice(0)) await s.pc.addIceCandidate(c).catch(() => {});
       } else if (type === 'ice') {
-        if (pc && remoteSet) await pc.addIceCandidate(payload).catch(() => {});
-        else pendingIce.push(payload);
+        const s = cur;
+        if (!s || s.dead || !payload || (payload.a ?? 0) < attempt) return;
+        if (s.remoteSet) await s.pc.addIceCandidate(payload.c).catch(() => {});
+        else s.pendingIce.push(payload.c);
       }
     } catch (e) {
-      failure.reject(new P2PError('CONNECT', 'Could not set up the connection.'));
+      if (cur && !cur.dead) cur.drop.reject(new P2PError('CONNECT', 'Could not set up the connection.'));
     }
   });
-  failure.promise.catch(() => {}); // avoid unhandled rejection noise
 
+  const report = (i: number, sent: number) => {
+    const pct = Math.max(lastPct, Math.min(99, Math.round((sent / total) * 100)));
+    lastPct = pct;
+    opts.onProgress(i, pct);
+  };
+
+  const runSession = async (s: SendSession, openTimeout: number) => {
+    const guard = <T,>(p: Promise<T>) => Promise.race([p, s.drop.promise, failure.promise]) as Promise<T>;
+    const pc = s.pc;
+    pc.onicecandidate = (e) => {
+      if (e.candidate && !finished && !s.dead) signal('ice', { a: s.attempt, c: e.candidate.toJSON() }).catch(() => {});
+    };
+    pc.onconnectionstatechange = () => {
+      if (!s.dead && (pc.connectionState === 'failed' || pc.connectionState === 'closed') && !finished) {
+        s.drop.reject(new P2PError('CONNECT', 'The direct connection failed.'));
+      }
+    };
+    const channel = pc.createDataChannel('file', { ordered: true });
+    s.dc = channel;
+    channel.binaryType = 'arraybuffer';
+    channel.bufferedAmountLowThreshold = LOW_WATER;
+    channel.onopen = () => s.opened.resolve();
+    channel.onerror = () => s.drop.reject(new P2PError('CONNECT', 'Data channel error.'));
+    channel.onclose = () => {
+      if (!finished && !s.dead) s.drop.reject(new P2PError('CONNECT', 'Connection closed.'));
+    };
+    channel.onmessage = (e) => {
+      if (typeof e.data !== 'string' || s.dead) return;
+      try {
+        const msg = JSON.parse(e.data);
+        if (msg.t === 'resume') s.resume.resolve({ i: Number(msg.i), off: Number(msg.off) });
+        else if (msg.t === 'ackoff') confirmed = Math.max(confirmed, Number(msg.n) || 0);
+        else if (msg.t === 'ack') ack.resolve();
+        else if (msg.t === 'cancel') failure.reject(new P2PError('ABORTED', 'The other device cancelled.'));
+      } catch {}
+    };
+    const send = (d: string | ArrayBuffer) => {
+      try {
+        channel.send(d as any);
+      } catch {
+        throw new P2PError('CONNECT', 'Connection closed.');
+      }
+    };
+
+    const offer = await guard(pc.createOffer());
+    await pc.setLocalDescription(offer);
+    await guard(signal('offer', { a: s.attempt, d: descToJson(pc.localDescription) }));
+    await guard(withTimeout(s.opened.promise, openTimeout, 'CONNECT', 'Could not open a direct connection.'));
+    const r = await guard(withTimeout(s.resume.promise, openTimeout, 'CONNECT', 'The other device did not respond.'));
+
+    // The receiver is authoritative about what it has
+    const bad = !Number.isInteger(r.i) || !Number.isFinite(r.off) || r.i < 0 || r.i > files.length || r.off < 0 || (r.i < files.length ? r.off > files[r.i].size : r.off !== 0);
+    if (bad) throw new P2PError('FAILED', 'The other device reported an invalid state.');
+    const globalOff = startOf(r.i) + r.off;
+    if (globalOff < confirmed) throw new P2PError('FAILED', 'The other device lost its progress.');
+    confirmed = Math.max(confirmed, globalOff);
+    s.live = true;
+    deadline = null;
+    let sent = globalOff;
+    if (!streaming) {
+      streaming = true;
+      opts.onStatus('sending');
+    } else {
+      opts.onResumed?.();
+    }
+    report(Math.min(r.i, files.length - 1), sent);
+
+    const sendAll = async () => {
+      for (let i = r.i; i < files.length; i++) {
+        const file = files[i];
+        let offset = i === r.i ? r.off : 0;
+        send(JSON.stringify({ t: 'file', i, name: file.name, size: file.size, type: file.type || 'application/octet-stream', resume: offset }));
+        while (offset < file.size) {
+          if (opts.isAborted()) throw new P2PError('ABORTED', 'Cancelled.');
+          if (channel.readyState !== 'open') throw new P2PError('CONNECT', 'Connection closed.');
+          let buf: ArrayBuffer;
+          try {
+            buf = await file.slice(offset, offset + CHUNK_SIZE).arrayBuffer();
+          } catch {
+            throw new P2PError('FAILED', 'Could not read the file.');
+          }
+          while (channel.bufferedAmount > HIGH_WATER) await waitBufferLow(channel);
+          send(buf);
+          offset += buf.byteLength;
+          sent += buf.byteLength;
+          report(i, sent);
+        }
+        send(JSON.stringify({ t: 'end', i }));
+      }
+      send(JSON.stringify({ t: 'done' }));
+      // The receiver confirms once everything is saved; closing earlier would drop buffered data
+      await withTimeout(ack.promise, 120_000, 'TIMEOUT', 'The other device did not confirm the transfer.');
+    };
+    await guard(sendAll());
+  };
+
+  const sleep = (ms: number) =>
+    new Promise<void>((resolve) => {
+      const t = setTimeout(resolve, ms);
+      failure.promise.catch(() => {
+        clearTimeout(t);
+        resolve();
+      });
+    });
+
+  let requestErr: any = null;
   try {
     const meta: P2PFileMeta[] = files.map((f) => ({ name: f.name, size: f.size, type: f.type || 'application/octet-stream' }));
     opts.onStatus('waiting');
-    await signal('request', { files: meta, fromName: opts.fromName });
+    try {
+      await signal('request', { files: meta, fromName: opts.fromName });
+    } catch (e) {
+      if (statusOf(e) !== undefined) requestErr = e;
+      throw e;
+    }
 
     // Wait until the other person accepts
     await Promise.race([
@@ -164,81 +335,59 @@ export async function sendFilesP2P(opts: SendP2POptions): Promise<void> {
     ]);
 
     opts.onStatus('connecting');
-    pc = new RTCPeerConnection({ iceServers: ICE_SERVERS });
-    pc.onicecandidate = (e) => {
-      if (e.candidate && !finished) signal('ice', e.candidate.toJSON()).catch(() => {});
-    };
-    pc.onconnectionstatechange = () => {
-      if (pc && (pc.connectionState === 'failed' || pc.connectionState === 'closed') && !finished) {
-        failure.reject(new P2PError('CONNECT', 'The direct connection failed.'));
-      }
-    };
+    pollTimer = setInterval(() => {
+      if (streaming && !finished && opts.isAborted()) failure.reject(new P2PError('ABORTED', 'Cancelled.'));
+    }, 200);
 
-    dc = pc.createDataChannel('file', { ordered: true });
-    dc.binaryType = 'arraybuffer';
-    dc.bufferedAmountLowThreshold = LOW_WATER;
-    const channel = dc;
-
-    const opened = deferred<void>();
-    channel.onopen = () => opened.resolve();
-    channel.onerror = () => failure.reject(new P2PError('CONNECT', 'Data channel error.'));
-    channel.onclose = () => {
-      if (!finished) failure.reject(new P2PError('CONNECT', 'Connection closed.'));
-    };
-    channel.onmessage = (e) => {
-      if (typeof e.data !== 'string') return;
+    let fails = 0;
+    for (;;) {
+      if (streaming && opts.isAborted()) throw new P2PError('ABORTED', 'Cancelled.');
+      attempt++;
+      const remaining = deadline === null ? Infinity : deadline - Date.now();
+      if (deadline !== null) opts.onReconnecting?.({ attempt, secondsLeft: Math.max(0, Math.ceil(remaining / 1000)) });
+      const s: SendSession = {
+        attempt,
+        pc: new RTCPeerConnection({ iceServers: ICE_SERVERS }),
+        dc: null,
+        remoteSet: false,
+        pendingIce: [],
+        opened: deferred<void>(),
+        resume: deferred<{ i: number; off: number }>(),
+        drop: deferred<never>(),
+        dead: false,
+        live: false,
+      };
+      s.drop.promise.catch(() => {});
+      s.opened.promise.catch(() => {});
+      s.resume.promise.catch(() => {});
+      destroy(cur);
+      cur = s;
       try {
-        const msg = JSON.parse(e.data);
-        if (msg.t === 'ack') ack.resolve();
-        if (msg.t === 'cancel') failure.reject(new P2PError('ABORTED', 'The other device cancelled.'));
-      } catch {}
-    };
-
-    const offer = await pc.createOffer();
-    await pc.setLocalDescription(offer);
-    await signal('offer', descToJson(pc.localDescription));
-
-    await Promise.race([
-      withTimeout(opened.promise, CONNECT_TIMEOUT_MS, 'CONNECT', 'Could not open a direct connection.'),
-      failure.promise,
-    ]);
-
-    // Stream the files
-    opts.onStatus('sending');
-    const total = files.reduce((n, f) => n + f.size, 0) || 1;
-    let sentTotal = 0;
-
-    const sendAll = async () => {
-      for (let i = 0; i < files.length; i++) {
-        const file = files[i];
-        channel.send(JSON.stringify({ t: 'file', i, name: file.name, size: file.size, type: file.type || 'application/octet-stream' }));
-        let offset = 0;
-        while (offset < file.size) {
-          if (opts.isAborted()) throw new P2PError('ABORTED', 'Cancelled.');
-          if (channel.readyState !== 'open') throw new P2PError('CONNECT', 'Connection closed.');
-          const buf = await file.slice(offset, offset + CHUNK_SIZE).arrayBuffer();
-          while (channel.bufferedAmount > HIGH_WATER) await waitBufferLow(channel);
-          channel.send(buf);
-          offset += buf.byteLength;
-          sentTotal += buf.byteLength;
-          opts.onProgress(i, Math.min(99, Math.round((sentTotal / total) * 100)));
-        }
-        channel.send(JSON.stringify({ t: 'end', i }));
+        await runSession(s, deadline === null ? (streaming ? RECONNECT_OPEN_TIMEOUT_MS : CONNECT_TIMEOUT_MS) : Math.max(1, Math.min(RECONNECT_OPEN_TIMEOUT_MS, remaining)));
+        break;
+      } catch (e) {
+        destroy(s);
+        if (!streaming || isFatal(e)) throw e;
+        if (opts.isAborted()) throw new P2PError('ABORTED', 'Cancelled.');
+        if (deadline === null) deadline = Date.now() + windowMs;
+        fails = s.live ? 0 : fails + 1;
+        if (fails > 0) await sleep(Math.min(5000, 1000 * 2 ** (fails - 1), Math.max(0, deadline - Date.now())));
+        await Promise.race([Promise.resolve(), failure.promise]);
+        if (Date.now() >= deadline) throw new P2PError('CONNECT', 'Could not reconnect to the other device.');
       }
-      channel.send(JSON.stringify({ t: 'done' }));
-      // The receiver confirms once everything is saved; closing earlier would drop buffered data
-      await withTimeout(ack.promise, 120_000, 'TIMEOUT', 'The other device did not confirm the transfer.');
-    };
-
-    await Promise.race([sendAll(), failure.promise]);
+    }
+    report(files.length - 1, total); // keep monotonic
     opts.onProgress(files.length - 1, 100);
   } catch (err) {
-    if (!finished) {
+    const isStatus = statusOf(err) !== undefined;
+    if (!finished && !isStatus) {
       try {
         await signal('cancel', null);
       } catch {}
     }
-    throw err instanceof P2PError ? err : new P2PError('FAILED', (err as any)?.message || 'Transfer failed');
+    if (err instanceof P2PError) throw err;
+    if (isStatus && (err === requestErr || FATAL_STATUS.has(statusOf(err)!))) throw err;
+    throw new P2PError('FAILED', (err as any)?.message || 'Transfer failed');
   } finally {
     cleanup();
   }
@@ -263,27 +412,46 @@ export interface ReceiveP2POptions {
   onFile: (file: { name: string; size: number; type: string; blob?: Blob; savedToDisk?: boolean }) => void;
   onDone: () => void;
   onError: (err: P2PError) => void;
+  onReconnecting?: () => void;
+  onResumed?: () => void;
+  resumeWindowMs?: number; // how long to wait for the sender to reconnect (default RESUME_WINDOW_MS)
 }
 
 export function receiveFilesP2P(opts: ReceiveP2POptions): { cancel: () => void } {
   const { tid, signal, registry } = opts;
+  const windowMs = opts.resumeWindowMs ?? RESUME_WINDOW_MS;
   let pc: RTCPeerConnection | null = null;
   let remoteSet = false;
-  const pendingIce: RTCIceCandidateInit[] = [];
+  let pendingIce: { a: number; c: RTCIceCandidateInit }[] = [];
   let finished = false;
-  let waitTimer: ReturnType<typeof setTimeout> | null = null;
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  let attemptSeen = 0;
+  let everConnected = false;
+  let waiting = false;
+  let doneSent = false;
+  let gotFromSender = false;
 
   const total = opts.files.reduce((n, f) => n + f.size, 0) || 1;
-  let receivedTotal = 0;
-  let current: { meta: P2PFileMeta; chunks: ArrayBuffer[] } | null = null;
+  let receivedTotal = 0; // bytes received on the current channel lineage (reset to persistedTotal on resume)
+  let persistedTotal = 0; // bytes appended to memory / whose writer.write() resolved
+  let completedBytes = 0;
+  let completed = 0;
+  let lastAck = 0;
+  let maxPct = 0;
+  let current: { index: number; meta: P2PFileMeta; chunks: ArrayBuffer[]; received: number } | null = null;
   let writeChain: Promise<void> = Promise.resolve();
   let closeChain: Promise<void> = Promise.resolve();
   let activeDc: RTCDataChannel | null = null;
 
+  const setTimer = (ms: number, err: () => P2PError) => {
+    if (timer) clearTimeout(timer);
+    timer = setTimeout(() => finish(err()), ms);
+  };
+
   const finish = (err?: P2PError) => {
     if (finished) return;
     finished = true;
-    if (waitTimer) clearTimeout(waitTimer);
+    if (timer) clearTimeout(timer);
     registry.off(tid);
     try {
       activeDc?.close();
@@ -300,43 +468,141 @@ export function receiveFilesP2P(opts: ReceiveP2POptions): { cancel: () => void }
   };
 
   // The sender must open the connection soon after we accept
-  waitTimer = setTimeout(() => finish(new P2PError('TIMEOUT', 'The sender did not start the transfer.')), 60_000);
+  setTimer(60_000, () => new P2PError('TIMEOUT', 'The sender did not start the transfer.'));
+
+  const progress = () => {
+    const pct = Math.max(maxPct, Math.min(99, Math.round((receivedTotal / total) * 100)));
+    maxPct = pct;
+    opts.onProgress(pct);
+  };
+
+  const maybeAck = () => {
+    if (persistedTotal - lastAck < ACK_EVERY) return;
+    lastAck = persistedTotal;
+    try {
+      if (activeDc && activeDc.readyState === 'open') activeDc.send(JSON.stringify({ t: 'ackoff', n: persistedTotal }));
+    } catch {}
+  };
+
+  // The connection dropped: keep all state and wait for the sender to come back
+  const markDrop = () => {
+    if (finished || doneSent) return;
+    if (!waiting) {
+      waiting = true;
+      try {
+        opts.onReconnecting?.();
+      } catch {}
+    }
+    setTimer(windowMs, () => new P2PError('TIMEOUT', 'The sender did not reconnect.'));
+  };
+  const onLost = (why: string) => {
+    if (finished) return;
+    if (!everConnected) finish(new P2PError('CONNECT', why));
+    else markDrop();
+  };
+
+  const handshake = async (dc: RTCDataChannel) => {
+    await writeChain; // everything received so far must be persisted before we report an offset
+    if (finished || dc !== activeDc || dc.readyState !== 'open') return;
+    receivedTotal = persistedTotal;
+    const i = current ? current.index : completed;
+    const off = current ? persistedTotal - completedBytes : 0;
+    if (current) current.received = off;
+    lastAck = persistedTotal;
+    everConnected = true;
+    if (timer) clearTimeout(timer);
+    timer = null;
+    dc.send(JSON.stringify({ t: 'resume', i, off }));
+    // A message sent the instant the channel opens can get lost before the peer's side is open (seen in Chromium):
+    // repeat it until the sender answers with anything. The sender ignores duplicates.
+    gotFromSender = false;
+    const again = setInterval(() => {
+      if (finished || gotFromSender || dc !== activeDc || dc.readyState !== 'open') return clearInterval(again);
+      try {
+        dc.send(JSON.stringify({ t: 'resume', i, off }));
+      } catch {
+        clearInterval(again);
+      }
+    }, 1000);
+    if (waiting) {
+      waiting = false;
+      try {
+        opts.onResumed?.();
+      } catch {}
+    }
+  };
 
   const handleChannel = (dc: RTCDataChannel) => {
     activeDc = dc;
     dc.binaryType = 'arraybuffer';
     dc.onclose = () => {
-      if (!finished) finish(new P2PError('CONNECT', 'Connection closed before the transfer finished.'));
+      if (dc === activeDc) onLost('Connection closed before the transfer finished.');
     };
+    if (dc.readyState === 'open') handshake(dc).catch(() => {});
+    else dc.onopen = () => handshake(dc).catch(() => {});
     dc.onmessage = async (e) => {
+      if (dc !== activeDc || finished) return;
+      gotFromSender = true;
       try {
         if (typeof e.data === 'string') {
           const msg = JSON.parse(e.data);
           if (msg.t === 'file') {
-            current = { meta: { name: msg.name, size: msg.size, type: msg.type }, chunks: [] };
+            if (current && current.index === msg.i) {
+              // resuming the file in progress: keep what we have
+            } else {
+              if (msg.resume > 0) {
+                finish(new P2PError('FAILED', 'Could not resume the file.'));
+                return;
+              }
+              current = { index: msg.i, meta: { name: msg.name, size: msg.size, type: msg.type }, chunks: [], received: 0 };
+            }
           } else if (msg.t === 'end' && current) {
-            const meta = current.meta;
+            const c = current;
+            const meta = c.meta;
+            current = null;
+            completed++;
+            completedBytes += c.received;
             if (opts.writer) {
               closeChain = writeChain.then(() => opts.writer!.close());
               opts.onFile({ name: meta.name, size: meta.size, type: meta.type, savedToDisk: true });
             } else {
-              opts.onFile({ name: meta.name, size: meta.size, type: meta.type, blob: new Blob(current.chunks, { type: meta.type }) });
+              opts.onFile({ name: meta.name, size: meta.size, type: meta.type, blob: new Blob(c.chunks, { type: meta.type }) });
             }
-            current = null;
           } else if (msg.t === 'done') {
             await closeChain;
             dc.send(JSON.stringify({ t: 'ack' }));
-            opts.onProgress(100);
-            setTimeout(() => finish(), 300); // let the ack flush
+            if (!doneSent) {
+              doneSent = true;
+              if (timer) clearTimeout(timer);
+              opts.onProgress(100);
+              setTimeout(() => finish(), 300); // let the ack flush
+            }
           } else if (msg.t === 'cancel') {
             finish(new P2PError('ABORTED', 'The sender cancelled.'));
           }
         } else if (current) {
           const buf = e.data as ArrayBuffer;
-          if (opts.writer) writeChain = writeChain.then(() => opts.writer!.write(buf));
-          else current.chunks.push(buf);
-          receivedTotal += buf.byteLength;
-          opts.onProgress(Math.min(99, Math.round((receivedTotal / total) * 100)));
+          const len = buf.byteLength;
+          current.received += len;
+          receivedTotal += len;
+          if (opts.writer) {
+            const w = opts.writer;
+            writeChain = writeChain.then(async () => {
+              if (finished) return;
+              try {
+                await w.write(buf);
+                persistedTotal += len;
+                maybeAck();
+              } catch {
+                finish(new P2PError('FAILED', 'Could not save the file.'));
+              }
+            });
+          } else {
+            current.chunks.push(buf);
+            persistedTotal += len;
+            maybeAck();
+          }
+          progress();
         }
       } catch {
         finish(new P2PError('FAILED', 'Could not receive the file.'));
@@ -347,32 +613,59 @@ export function receiveFilesP2P(opts: ReceiveP2POptions): { cancel: () => void }
   registry.on(tid, async (type, payload) => {
     try {
       if (type === 'offer') {
-        if (waitTimer) {
-          clearTimeout(waitTimer);
-          waitTimer = setTimeout(() => finish(new P2PError('CONNECT', 'Could not open a direct connection.')), CONNECT_TIMEOUT_MS + 60_000);
+        const a = Number(payload?.a ?? 0);
+        if (a <= attemptSeen) return; // stale or duplicate
+        attemptSeen = a;
+        if (everConnected) markDrop();
+        else setTimer(CONNECT_TIMEOUT_MS + 60_000, () => new P2PError('CONNECT', 'Could not open a direct connection.'));
+        // tear down the previous session; its handlers must not fire any more
+        const old = pc;
+        const oldDc = activeDc;
+        activeDc = null;
+        if (oldDc) {
+          oldDc.onclose = oldDc.onmessage = oldDc.onopen = null;
+          try {
+            oldDc.close();
+          } catch {}
         }
-        pc = new RTCPeerConnection({ iceServers: ICE_SERVERS });
-        pc.onicecandidate = (e) => {
-          if (e.candidate && !finished) signal('ice', e.candidate.toJSON()).catch(() => {});
+        if (old) {
+          old.onicecandidate = old.onconnectionstatechange = old.ondatachannel = null;
+          try {
+            old.close();
+          } catch {}
+        }
+        const mine = new RTCPeerConnection({ iceServers: ICE_SERVERS });
+        pc = mine;
+        remoteSet = false;
+        pendingIce = pendingIce.filter((p) => p.a === a);
+        mine.onicecandidate = (e) => {
+          if (e.candidate && !finished && pc === mine) signal('ice', { a, c: e.candidate.toJSON() }).catch(() => {});
         };
-        pc.onconnectionstatechange = () => {
-          if (pc && pc.connectionState === 'failed') finish(new P2PError('CONNECT', 'The direct connection failed.'));
+        mine.onconnectionstatechange = () => {
+          if (pc === mine && mine.connectionState === 'failed') onLost('The direct connection failed.');
         };
-        pc.ondatachannel = (ev) => handleChannel(ev.channel);
-        await pc.setRemoteDescription(payload);
+        mine.ondatachannel = (ev) => {
+          if (pc === mine) handleChannel(ev.channel);
+        };
+        await mine.setRemoteDescription(payload.d);
+        if (pc !== mine) return;
         remoteSet = true;
-        for (const c of pendingIce.splice(0)) await pc.addIceCandidate(c).catch(() => {});
-        const answer = await pc.createAnswer();
-        await pc.setLocalDescription(answer);
-        await signal('answer', descToJson(pc.localDescription));
+        for (const p of pendingIce.splice(0)) await mine.addIceCandidate(p.c).catch(() => {});
+        const answer = await mine.createAnswer();
+        await mine.setLocalDescription(answer);
+        if (pc !== mine) return;
+        await signal('answer', { a, d: descToJson(mine.localDescription) });
       } else if (type === 'ice') {
-        if (pc && remoteSet) await pc.addIceCandidate(payload).catch(() => {});
-        else pendingIce.push(payload);
+        const a = Number(payload?.a ?? 0);
+        if (!payload || a < attemptSeen) return;
+        if (pc && remoteSet && a === attemptSeen) await pc.addIceCandidate(payload.c).catch(() => {});
+        else pendingIce.push({ a, c: payload.c });
       } else if (type === 'cancel') {
         finish(new P2PError('ABORTED', 'The sender cancelled.'));
       }
     } catch {
-      finish(new P2PError('CONNECT', 'Could not set up the connection.'));
+      // Once connected before, the sender will retry with a higher attempt; keep waiting
+      if (!everConnected) finish(new P2PError('CONNECT', 'Could not set up the connection.'));
     }
   });
 

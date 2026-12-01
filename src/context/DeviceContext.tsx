@@ -1,10 +1,20 @@
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  DEFAULT_CONFIG,
+  DEFAULT_RULES,
   DeviceApiError,
   DeviceIdentity,
   DeviceSettings,
   LookupResult,
+  ReceiveRules,
+  ServerConfig,
   TransferInfo,
+  precheckSend,
+  putToUrl,
+  r2Complete,
+  r2Init,
+  scanHash,
+  historyLog,
   createSession,
   eventsUrl,
   fetchInbox,
@@ -32,10 +42,11 @@ import {
   sendFilesP2P,
 } from '../lib/p2p';
 import { removeMyUpload, uploadFile } from '../lib/api';
+import { DecryptError, EncInfo, blobSink, cipherSize, decryptStream, encryptFile, getKeys, sha256Hex } from '../lib/e2ee';
 import { alertIncoming } from '../lib/alerts';
-import { logActivity } from '../lib/activity';
+import { ActivityItem, logActivity } from '../lib/activity';
 
-const MAX_SERVER_FILE_BYTES = 50 * 1024 * 1024; // server inbox limit per file
+const SCAN_MAX_BYTES = 64 * 1024 * 1024; // larger files are not hashed in the browser for the virus check
 
 /** Smoothed transfer speed + time left, from bytes sent so far. */
 function speedTracker() {
@@ -64,6 +75,7 @@ export interface DirectRequest {
   files: P2PFileMeta[];
   totalSize: number;
   receivedAt: number;
+  lookalike?: { name: string; blocked: boolean }; // sender's name matches a trusted/blocked device with another ID
 }
 
 export interface ReceivedFile {
@@ -83,6 +95,9 @@ export interface DirectReceive {
   percent: number;
   status: 'receiving' | 'done' | 'error';
   error?: string;
+  notice?: string; // e.g. "Connection lost. Reconnecting…"
+  kind?: 'direct' | 'download'; // download = decrypting a file from the server inbox
+  name?: string;
 }
 
 export interface SendJob {
@@ -98,11 +113,14 @@ export interface SendJob {
   speed?: number; // bytes per second
   eta?: number; // seconds left
   error?: string;
+  encrypted?: boolean; // server path: end-to-end encrypted
+  notice?: string; // shown under the progress bar (reconnecting, not encrypted, ...)
 }
 
 interface DeviceContextValue {
   identity: DeviceIdentity | null;
   settings: DeviceSettings;
+  config: ServerConfig;
   connection: ConnectionState;
   connectionError: string | null;
   incoming: TransferInfo[];
@@ -119,7 +137,8 @@ interface DeviceContextValue {
   respond: (tid: string, action: 'accept' | 'decline', trust?: boolean) => Promise<void>;
   removeTransfer: (tid: string) => Promise<void>;
   downloadTransfer: (tid: string) => Promise<void>;
-  updateSettings: (patch: { name?: string; allowAnyone?: boolean; trust?: string; untrust?: string; block?: string; unblock?: string }) => Promise<void>;
+  updateSettings: (patch: { name?: string; allowAnyone?: boolean; trust?: string; untrust?: string; block?: string; unblock?: string; rules?: Partial<ReceiveRules> }) => Promise<void>;
+  getSid: () => Promise<string>;
   rotateId: () => Promise<void>;
   acceptRequest: (tid: string) => Promise<void>;
   declineRequest: (tid: string) => Promise<void>;
@@ -128,7 +147,7 @@ interface DeviceContextValue {
   cancelSend: (jobId: string) => void;
 }
 
-const DEFAULT_SETTINGS: DeviceSettings = { allowAnyone: true, trusted: [], blocked: [] };
+const DEFAULT_SETTINGS: DeviceSettings = { allowAnyone: true, trusted: [], blocked: [], peers: {}, rules: DEFAULT_RULES, historyOptIn: false, linked: false, nextRenameAt: 0, pubKey: null };
 const BIG_FILE_BYTES = 150 * 1024 * 1024;
 
 const DeviceContext = createContext<DeviceContextValue | null>(null);
@@ -145,6 +164,11 @@ export const DeviceProvider: React.FC<{ children: React.ReactNode }> = ({ childr
   const [enabled, setEnabled] = useState<boolean>(() => !!readIdentity());
   const [identity, setIdentity] = useState<DeviceIdentity | null>(() => readIdentity());
   const [settings, setSettings] = useState<DeviceSettings>(DEFAULT_SETTINGS);
+  const [config, setConfig] = useState<ServerConfig>(DEFAULT_CONFIG);
+  const configRef = useRef<ServerConfig>(DEFAULT_CONFIG);
+  configRef.current = config;
+  const settingsRef = useRef<DeviceSettings>(DEFAULT_SETTINGS);
+  settingsRef.current = settings;
   const [connection, setConnection] = useState<ConnectionState>('idle');
   const [connectionError, setConnectionError] = useState<string | null>(null);
   const [incoming, setIncoming] = useState<TransferInfo[]>([]);
@@ -178,6 +202,24 @@ export const DeviceProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       listeners.current.delete(tid);
     },
   }).current;
+
+  // Local activity log + (only when the person opted in) server-side history for direct transfers, which the server never sees
+  const histQueue = useRef<ActivityItem[]>([]);
+  const histTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const recordActivity = useCallback((item: Omit<ActivityItem, 'id' | 'at'>) => {
+    const entry = logActivity(item);
+    if (item.mode === 'direct' && settingsRef.current.historyOptIn) {
+      histQueue.current.push(entry);
+      if (!histTimer.current) {
+        histTimer.current = setTimeout(() => {
+          histTimer.current = null;
+          const id = identityRef.current;
+          const batch = histQueue.current.splice(0, 20);
+          if (id && batch.length) historyLog(id, batch.map((b) => ({ id: b.id, dir: b.dir, name: b.name, size: b.size, peerId: b.peerId, peerName: b.peerName, mode: b.mode, at: b.at }))).catch(() => {});
+        }, 3000);
+      }
+    }
+  }, []);
 
   // ---------- inbox ----------
   const refreshInbox = useCallback(async () => {
@@ -227,6 +269,7 @@ export const DeviceProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         files,
         totalSize: files.reduce((n, f) => n + (f.size || 0), 0),
         receivedAt: Date.now(),
+        lookalike: payload?.lookalike || undefined,
       };
       setRequests((prev) => [...prev, req]);
     } else if (type === 'cancel') {
@@ -255,6 +298,15 @@ export const DeviceProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       });
       es.addEventListener('transfer', () => void refreshInbox());
       es.addEventListener('transfer-update', () => void refreshInbox());
+      es.addEventListener('settings-update', () => void refreshInbox());
+      // nearby / rooms: the panels listen for this browser event (no polling)
+      for (const name of ['nearby-update', 'room-update', 'room-closed']) {
+        es.addEventListener(name, (e: MessageEvent) => {
+          let data: any = null;
+          try { data = JSON.parse(e.data); } catch {}
+          window.dispatchEvent(new CustomEvent('mt:event', { detail: { name, data } }));
+        });
+      }
       es.addEventListener('signal', (e: MessageEvent) => {
         try {
           handleSignal(JSON.parse(e.data));
@@ -276,7 +328,8 @@ export const DeviceProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     connectingRef.current = true;
     setConnection('connecting');
     try {
-      const { identity: id, settings: s } = await registerDevice();
+      const { identity: id, settings: s, config: cfg } = await registerDevice();
+      setConfig(cfg);
       setConnectionError(null);
       identityRef.current = id;
       setIdentity(id);
@@ -386,9 +439,11 @@ export const DeviceProvider: React.FC<{ children: React.ReactNode }> = ({ childr
               jobs.forEach((j, i) => update(j.id, { progress: i < idx ? 100 : i === idx ? pct : 0, ...stats }));
             },
             isAborted: () => cancelledGroups.current.has(group),
+            onReconnecting: ({ secondsLeft }) => updateAll({ notice: `Connection lost. Reconnecting… (${secondsLeft}s)` }),
+            onResumed: () => updateAll({ notice: undefined }),
           });
-          updateAll({ status: 'done', progress: 100, speed: undefined, eta: undefined });
-          files.forEach((f) => logActivity({ dir: 'sent', name: f.name, size: f.size, peerName: info.name || toId, peerId: toId, mode: 'direct' }));
+          updateAll({ status: 'done', progress: 100, speed: undefined, eta: undefined, notice: undefined });
+          files.forEach((f) => recordActivity({ dir: 'sent', name: f.name, size: f.size, peerName: info.name || toId, peerId: toId, mode: 'direct' }));
           return;
         } catch (err: any) {
           if (err instanceof P2PError && err.code === 'DECLINED') {
@@ -399,35 +454,61 @@ export const DeviceProvider: React.FC<{ children: React.ReactNode }> = ({ childr
             updateAll({ status: 'error', error: 'Cancelled.', speed: undefined, eta: undefined });
             return;
           }
-          if (err instanceof DeviceApiError && err.status === 403) {
-            updateAll({ status: 'error', error: err.message });
+          if (err instanceof DeviceApiError && (err.status === 403 || err.status === 429)) {
+            updateAll({ status: 'error', error: err.message, notice: undefined });
             return;
           }
           if (reachedSending) {
             // The connection dropped part-way: finish the remaining files through the server inbox when they fit
             const rest = files.slice(lastIdx);
-            if (rest.length > 0 && rest.every((f) => f.size <= MAX_SERVER_FILE_BYTES)) {
+            if (rest.length > 0 && rest.every((f) => f.size <= configRef.current.maxServerFileBytes - 1024 * 64)) {
               jobs.forEach((j, i) => {
                 if (i < lastIdx) {
                   update(j.id, { status: 'done', progress: 100, speed: undefined, eta: undefined });
-                  logActivity({ dir: 'sent', name: files[i].name, size: files[i].size, peerName: info.name || toId, peerId: toId, mode: 'direct' });
+                  recordActivity({ dir: 'sent', name: files[i].name, size: files[i].size, peerName: info.name || toId, peerId: toId, mode: 'direct' });
                 } else {
-                  update(j.id, { mode: 'server', status: 'queued', progress: 0, error: undefined, speed: undefined, eta: undefined });
+                  update(j.id, { mode: 'server', status: 'queued', progress: 0, error: undefined, speed: undefined, eta: undefined, notice: undefined });
                 }
               });
               startIndex = lastIdx;
             } else {
-              updateAll({ status: 'error', error: err?.message || 'The direct transfer was interrupted.', speed: undefined, eta: undefined });
+              updateAll({ status: 'error', error: err?.message || 'The direct transfer was interrupted.', speed: undefined, eta: undefined, notice: undefined });
               return;
             }
           } else {
             // Direct connection could not be set up: fall back to the server inbox
-            updateAll({ mode: 'server', status: 'queued', progress: 0, error: undefined });
+            updateAll({ mode: 'server', status: 'queued', progress: 0, error: undefined, notice: undefined });
           }
         }
       }
 
       // 2) Receiver offline (or direct failed): upload and deliver to their inbox
+      const cfg = configRef.current;
+      const keys = info.pubKey ? await getKeys().catch(() => null) : null;
+      const useEnc = !!(keys && info.pubKey);
+      const plainNotice = !info.pubKey
+        ? 'Not end-to-end encrypted: the other device has not set up encryption yet.'
+        : !keys
+          ? 'Not end-to-end encrypted: this browser cannot keep encryption keys.'
+          : undefined;
+      const remaining = files.slice(startIndex);
+      const tooBig = remaining.find((f) => (useEnc ? cipherSize(f.size) : f.size) > cfg.maxServerFileBytes);
+      let refusal: string | null = null;
+      if (tooBig) {
+        refusal = `“${tooBig.name}” is too large for the server inbox (limit ${Math.round(cfg.maxServerFileBytes / 1048576)} MB) and ${info.name || toId} is offline. Try again when they are online: direct transfers have no limit.`;
+      } else {
+        try {
+          // Ask first, so nothing is uploaded that the receiver's rules would refuse
+          await precheckSend(me, toId, remaining, 'server');
+        } catch (err: any) {
+          refusal = err?.message || 'This device cannot receive these files.';
+        }
+      }
+      if (refusal) {
+        jobs.forEach((j, i) => { if (i >= startIndex) update(j.id, { status: 'error', error: refusal!, notice: undefined }); });
+        return;
+      }
+
       for (let i = startIndex; i < files.length; i++) {
         const job = jobs[i];
         if (cancelledGroups.current.has(group)) {
@@ -435,17 +516,32 @@ export const DeviceProvider: React.FC<{ children: React.ReactNode }> = ({ childr
           continue;
         }
         try {
-          update(job.id, { status: 'sending', mode: 'server', progress: 0 });
+          update(job.id, { status: 'sending', mode: 'server', progress: 0, encrypted: useEnc, notice: plainNotice });
           const trackUpload = speedTracker();
-          const up = await uploadFile(files[i], undefined, (pct) =>
-            update(job.id, { progress: Math.round(pct * 0.9), ...trackUpload((files[i].size * pct) / 100, files[i].size) })
-          );
-          await sendTransferViaServer(me, toId, up.document.slug, up.managementToken);
-          removeMyUpload(up.document.slug); // now owned by the receiver
+          let blob: Blob = files[i];
+          let enc: EncInfo | undefined;
+          if (useEnc) {
+            const r = await encryptFile(files[i], files[i].name, keys!, info.pubKey!, (fr) => update(job.id, { progress: Math.round(fr * 30) }));
+            blob = r.blob;
+            enc = r.enc;
+          }
+          const base = useEnc ? 30 : 0;
+          const onPct = (pct: number) =>
+            update(job.id, { progress: base + Math.round((pct * (90 - base)) / 100), ...trackUpload((blob.size * pct) / 100, blob.size) });
+          if (cfg.r2) {
+            const init = await r2Init(me, { toDeviceId: toId, filename: files[i].name, size: blob.size, enc });
+            await putToUrl(init.url, blob, onPct, () => cancelledGroups.current.has(group));
+            await r2Complete(me, init.uploadId);
+          } else {
+            const toUpload = enc ? new File([blob], 'encrypted.bin', { type: 'application/octet-stream' }) : files[i];
+            const up = await uploadFile(toUpload, undefined, onPct);
+            await sendTransferViaServer(me, toId, up.document.slug, up.managementToken, { filename: enc ? files[i].name : undefined, enc });
+            removeMyUpload(up.document.slug); // now owned by the receiver
+          }
           update(job.id, { status: 'done', progress: 100, speed: undefined, eta: undefined });
-          logActivity({ dir: 'sent', name: files[i].name, size: files[i].size, peerName: info.name || toId, peerId: toId, mode: 'server' });
+          logActivity({ dir: 'sent', name: files[i].name, size: files[i].size, peerName: info.name || toId, peerId: toId, mode: 'server', enc: useEnc });
         } catch (err: any) {
-          update(job.id, { status: 'error', error: err?.message || 'Could not send this file.' });
+          update(job.id, { status: 'error', error: err?.message || 'Could not send this file.', speed: undefined, eta: undefined });
         }
       }
     },
@@ -474,23 +570,105 @@ export const DeviceProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     [refreshInbox]
   );
 
+  // Encrypted files: fetch the ciphertext, decrypt it in the browser chunk by chunk, then save it under its real name.
+  const downloadEncrypted = useCallback(async (t: TransferInfo, sid: string) => {
+    const id = identityRef.current;
+    const key = `dl:${t.id}`;
+    const upd = (patch: Partial<DirectReceive>) => setReceives((prev) => prev.map((r) => (r.tid === key ? { ...r, ...patch } : r)));
+    setReceives((prev) => [...prev.filter((r) => r.tid !== key), { tid: key, fromName: t.fromName, percent: 0, status: 'receiving', kind: 'download', name: t.filename }]);
+    let writable: any = null;
+    try {
+      const keys = await getKeys();
+      if (!keys) throw new DecryptError('This browser cannot open encrypted files (no key storage).');
+      let res = await fetch(transferDownloadUrl(t.id, sid) + '&json=1');
+      if (!res.ok) throw new Error((await res.text().catch(() => '')) || `Download failed (HTTP ${res.status}).`);
+      if ((res.headers.get('content-type') || '').includes('application/json')) {
+        const { url } = await res.json();
+        res = await fetch(url); // presigned R2 URL
+        if (!res.ok || !res.body) throw new Error(`Download failed (HTTP ${res.status}).`);
+      }
+      if (!res.body) throw new Error('This browser cannot stream downloads.');
+
+      const picker = (window as any).showSaveFilePicker;
+      let sink: { write(c: Uint8Array): Promise<void>; finish?: () => Blob };
+      let toBlob: (() => Blob) | null = null;
+      if (t.size > BIG_FILE_BYTES && typeof picker === 'function') {
+        const handle = await picker({ suggestedName: t.filename });
+        writable = await handle.createWritable();
+        sink = { write: (c) => writable.write(c) };
+      } else {
+        const b = blobSink();
+        sink = b;
+        toBlob = b.finish;
+      }
+      await decryptStream(res.body, t.enc as EncInfo, t.filename, keys, sink, (n) => upd({ percent: Math.min(99, Math.round((n / Math.max(1, t.size)) * 100)) }));
+      if (writable) {
+        await writable.close();
+        writable = null;
+      } else if (toBlob) {
+        const blob = toBlob();
+        // Optional virus check: only a hash leaves this browser, and only when the server has VirusTotal turned on
+        let notice: string | undefined;
+        if (id && blob.size <= SCAN_MAX_BYTES) {
+          try {
+            const r = await scanHash(id, t.id, await sha256Hex(blob));
+            if (r.enabled && r.block) throw new Error('Blocked: this file was reported as malicious by VirusTotal, so it was not saved.');
+            if (r.enabled && r.verdict === 'suspicious') notice = 'Some scanners flag this file. Open it with care.';
+          } catch (e: any) {
+            if (/Blocked:/.test(e?.message || '')) throw e;
+          }
+        }
+        const safe = t.filename.replace(/[\\/:*?"<>|\u0000-\u001f]/g, '_') || 'download';
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = safe;
+        a.rel = 'noopener';
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        setTimeout(() => URL.revokeObjectURL(url), 60_000);
+        if (notice) upd({ notice });
+      }
+      upd({ status: 'done', percent: 100 });
+      setTimeout(() => setReceives((prev) => prev.filter((r) => r.tid !== key)), 8000);
+    } catch (err: any) {
+      try { await writable?.abort?.(); } catch {}
+      upd({ status: 'error', error: err?.message || 'Could not open this file.' });
+      setTimeout(() => setReceives((prev) => prev.filter((r) => r.tid !== key)), 12000);
+      throw err;
+    }
+  }, []);
+
+  const getSid = useCallback(async () => {
+    const id = identityRef.current;
+    if (!id) throw new Error('This device is not connected yet.');
+    if (!sidRef.current) sidRef.current = await createSession(id);
+    return sidRef.current;
+  }, []);
+
   const downloadTransfer = useCallback(async (tid: string) => {
     const id = identityRef.current;
     if (!id) return;
-    if (!sidRef.current) sidRef.current = await createSession(id);
+    const sid = await getSid();
     const t = incomingRef.current.find((x) => x.id === tid);
-    if (t) logActivity({ dir: 'received', name: t.filename, size: t.size, peerName: t.fromName, peerId: t.fromId, mode: 'server' });
+    if (t) logActivity({ dir: 'received', name: t.filename, size: t.size, peerName: t.fromName, peerId: t.fromId, mode: 'server', enc: !!t.enc });
+    if (t?.enc) {
+      await downloadEncrypted(t, sid);
+      setTimeout(() => void refreshInbox(), 1500);
+      return;
+    }
     const a = document.createElement('a');
-    a.href = transferDownloadUrl(tid, sidRef.current);
+    a.href = transferDownloadUrl(tid, sid);
     a.rel = 'noopener';
     document.body.appendChild(a);
     a.click();
     a.remove();
     setTimeout(() => void refreshInbox(), 1500);
-  }, [refreshInbox]);
+  }, [refreshInbox, downloadEncrypted, getSid]);
 
   const updateSettings = useCallback(
-    async (patch: { name?: string; allowAnyone?: boolean; trust?: string; untrust?: string; block?: string; unblock?: string }) => {
+    async (patch: { name?: string; allowAnyone?: boolean; trust?: string; untrust?: string; block?: string; unblock?: string; rules?: Partial<ReceiveRules> }) => {
       const id = identityRef.current;
       if (!id) return;
       const res = await updateDeviceSettings(id, patch);
@@ -549,7 +727,9 @@ export const DeviceProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         signal: async (type, payload) => {
           await postSignal(sid, req.fromId, type, tid, payload);
         },
-        onProgress: (percent) => updateReceive({ percent }),
+        onProgress: (percent) => updateReceive({ percent, notice: undefined }),
+        onReconnecting: () => updateReceive({ notice: 'Connection lost. Waiting for the sender to reconnect…' }),
+        onResumed: () => updateReceive({ notice: undefined }),
         onFile: (f) => {
           const entry: ReceivedFile = {
             id: rid(),
@@ -562,7 +742,7 @@ export const DeviceProvider: React.FC<{ children: React.ReactNode }> = ({ childr
             receivedAt: Date.now(),
           };
           setReceived((prev) => [entry, ...prev]);
-          logActivity({ dir: 'received', name: f.name, size: f.size, peerName: req.fromName, peerId: req.fromId, mode: 'direct' });
+          recordActivity({ dir: 'received', name: f.name, size: f.size, peerName: req.fromName, peerId: req.fromId, mode: 'direct' });
         },
         onDone: () => {
           updateReceive({ status: 'done', percent: 100 });
@@ -639,6 +819,7 @@ export const DeviceProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     () => ({
       identity,
       settings,
+      config,
       connection,
       connectionError,
       incoming,
@@ -662,8 +843,9 @@ export const DeviceProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       dismissReceived,
       clearFinishedSends,
       cancelSend,
+      getSid,
     }),
-    [identity, settings, connection, connectionError, incoming, outgoing, requests, receives, received, sends, pendingCount, enable, refreshInbox, lookup, sendFiles, respond, removeTransfer, downloadTransfer, updateSettings, rotateId, acceptRequest, declineRequest, dismissReceived, clearFinishedSends, cancelSend]
+    [identity, settings, config, getSid, connection, connectionError, incoming, outgoing, requests, receives, received, sends, pendingCount, enable, refreshInbox, lookup, sendFiles, respond, removeTransfer, downloadTransfer, updateSettings, rotateId, acceptRequest, declineRequest, dismissReceived, clearFinishedSends, cancelSend]
   );
 
   return <DeviceContext.Provider value={value}>{children}</DeviceContext.Provider>;

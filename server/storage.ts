@@ -1168,3 +1168,62 @@ class StorageService {
 }
 
 export const storage = new StorageService();
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Blob storage adapter for device transfers (inbox + rooms).
+//  - "firestore" (default): the file is a normal draft document stored in Firestore chunks (cap: 50 MB per file).
+//  - "r2": the browser uploads straight to Cloudflare R2 through a presigned PUT URL and downloads through a presigned GET
+//    URL. The file bytes never pass through this server. Turned on only when the R2_* env vars are set.
+// Expiry and removal go through `remove()`, so the 24 h sweeper, "remove after download" and room closing work for both.
+// ---------------------------------------------------------------------------------------------------------------------
+import { R2Client, r2FromEnv } from './r2.js';
+
+export const FIRESTORE_MAX_FILE_BYTES = 50 * 1024 * 1024;
+
+export interface BlobStore {
+  readonly kind: 'firestore' | 'r2';
+  /** Largest single file a device transfer may have on this adapter. */
+  readonly maxFileBytes: number;
+  /** R2 only: presigned URLs and object checks. */
+  presignPut?(key: string, expiresSec?: number): string;
+  presignGet?(key: string, filename: string, expiresSec?: number): string;
+  head?(key: string): Promise<number | null>;
+  /** Deletes the stored bytes. Key = document slug (firestore) or object key (r2). Never throws for "already gone". */
+  remove(key: string): Promise<void>;
+}
+
+class FirestoreBlobStore implements BlobStore {
+  readonly kind = 'firestore' as const;
+  readonly maxFileBytes = FIRESTORE_MAX_FILE_BYTES;
+  async remove(slug: string) {
+    await storage.forceDeleteDocument(slug);
+  }
+}
+
+class R2BlobStore implements BlobStore {
+  readonly kind = 'r2' as const;
+  constructor(private client: R2Client, readonly maxFileBytes: number) {}
+  presignPut(key: string, expiresSec = 3600) {
+    return this.client.presignPut(key, expiresSec);
+  }
+  presignGet(key: string, filename: string, expiresSec = 600) {
+    return this.client.presignGet(key, filename, expiresSec);
+  }
+  head(key: string) {
+    return this.client.head(key);
+  }
+  async remove(key: string) {
+    await this.client.delete(key);
+  }
+}
+
+function createBlobStore(): BlobStore {
+  const client = r2FromEnv();
+  if (!client) return new FirestoreBlobStore();
+  const mb = Number(process.env.R2_MAX_FILE_MB);
+  const cap = Math.max(FIRESTORE_MAX_FILE_BYTES, Math.min(5 * 1024 ** 3, (Number.isFinite(mb) && mb > 0 ? mb : 1024) * 1024 * 1024));
+  console.log(`[storage] Cloudflare R2 enabled for device transfers (limit ${Math.round(cap / 1048576)} MB per file)`);
+  return new R2BlobStore(client, cap);
+}
+
+export const blobStore: BlobStore = createBlobStore();

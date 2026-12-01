@@ -61,7 +61,7 @@ export const CodeTextViewer: React.FC<CodeTextViewerProps> = ({ slug, filename, 
   const lineCount = lines.length;
 
   return (
-    <div className="bg-stone-900 rounded-xl border border-stone-800 shadow-sm overflow-hidden flex flex-col w-full text-stone-100">
+    <div className="keep-dark bg-stone-900 rounded-xl border border-stone-800 shadow-sm overflow-hidden flex flex-col w-full text-stone-100">
       {/* Header bar */}
       <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-2.5 bg-stone-950 border-b border-stone-800">
         <div className="flex items-center space-x-2 truncate">

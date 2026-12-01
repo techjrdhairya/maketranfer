@@ -20,7 +20,7 @@ export const MediaViewer: React.FC<MediaViewerProps> = ({ slug, filename, type, 
   const downloadUrl = `${API_BASE}/api/files/${slug}/download${queryStr}`;
 
   return (
-    <div className="bg-stone-900 rounded-xl border border-stone-800 shadow-sm overflow-hidden flex flex-col w-full text-stone-100">
+    <div className="keep-dark bg-stone-900 rounded-xl border border-stone-800 shadow-sm overflow-hidden flex flex-col w-full text-stone-100">
       {/* Header */}
       <div className="flex items-center justify-between px-4 py-2.5 bg-stone-950 border-b border-stone-800">
         <div className="flex items-center space-x-2">

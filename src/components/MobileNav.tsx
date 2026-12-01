@@ -1,5 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { FileUp, Files, Smartphone } from 'lucide-react';
+import { LANGS, useLang, useT } from '../i18n';
+import { ThemeCycleButton } from '../theme';
 import type { NavSection } from './Header';
 import { getMyUploads } from '../lib/api';
 import { useDevices } from '../context/DeviceContext';
@@ -14,6 +16,8 @@ interface MobileNavProps {
 // Bottom tab bar for phones: the three main places in the app within thumb reach.
 export const MobileNav: React.FC<MobileNavProps> = ({ active, onHome, onDocuments, onDevices }) => {
   const { pendingCount: devicesBadge } = useDevices();
+  const t = useT();
+  const { lang, setLang } = useLang();
   const [documentsCount, setDocumentsCount] = useState(0);
   useEffect(() => {
     const update = () => setDocumentsCount(getMyUploads().length);
@@ -27,18 +31,18 @@ export const MobileNav: React.FC<MobileNavProps> = ({ active, onHome, onDocument
   }, []);
 
   const tabs: Array<{ key: Exclude<NavSection, null>; label: string; icon: React.ElementType; onClick: () => void; badge?: number; badgeCls: string }> = [
-    { key: 'home', label: 'Upload', icon: FileUp, onClick: onHome, badgeCls: '' },
-    { key: 'documents', label: 'Documents', icon: Files, onClick: onDocuments, badge: documentsCount, badgeCls: 'bg-indigo-600' },
-    { key: 'devices', label: 'Devices', icon: Smartphone, onClick: onDevices, badge: devicesBadge, badgeCls: 'bg-pink-600' },
+    { key: 'home', label: t('nav.upload'), icon: FileUp, onClick: onHome, badgeCls: '' },
+    { key: 'documents', label: t('nav.documentsShort'), icon: Files, onClick: onDocuments, badge: documentsCount, badgeCls: 'bg-indigo-600' },
+    { key: 'devices', label: t('nav.devices'), icon: Smartphone, onClick: onDevices, badge: devicesBadge, badgeCls: 'bg-pink-600' },
   ];
 
   return (
     <nav
-      aria-label="Main"
+      aria-label={t('nav.main')}
       className="md:hidden fixed bottom-0 inset-x-0 z-40 bg-white/95 backdrop-blur-xl border-t border-stone-200"
       style={{ paddingBottom: 'env(safe-area-inset-bottom)' }}
     >
-      <ul className="grid grid-cols-3 max-w-md mx-auto">
+      <ul className="grid grid-cols-5 max-w-md mx-auto">
         {tabs.map(({ key, label, icon: Icon, onClick, badge, badgeCls }) => {
           const isActive = active === key;
           return (
@@ -62,6 +66,23 @@ export const MobileNav: React.FC<MobileNavProps> = ({ active, onHome, onDocument
             </li>
           );
         })}
+        <li className="flex items-center justify-center">
+          <label className="relative flex flex-col items-center justify-center gap-1 py-2.5 text-[11px] font-semibold text-stone-500 cursor-pointer">
+            <span className="sr-only">{t('lang.label')}</span>
+            <select
+              value={lang}
+              onChange={(e) => setLang(e.target.value as any)}
+              aria-label={t('lang.label')}
+              className="appearance-none w-12 h-7 rounded-full bg-stone-100 text-stone-700 text-[11px] font-bold text-center focus:outline-none focus:ring-2 focus:ring-indigo-500/30 cursor-pointer"
+            >
+              {LANGS.map((l) => <option key={l.code} value={l.code}>{l.short}</option>)}
+            </select>
+            <span>{t('lang.short')}</span>
+          </label>
+        </li>
+        <li className="flex items-center justify-center">
+          <ThemeCycleButton />
+        </li>
       </ul>
     </nav>
   );

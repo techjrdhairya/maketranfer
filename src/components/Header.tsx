@@ -5,6 +5,8 @@ import { getMyUploads } from '../lib/api';
 import { useAuth } from '../context/AuthContext';
 import { useDevices } from '../context/DeviceContext';
 import { navigateToSignIn, navigateToDevices } from '../lib/nav';
+import { LanguageSwitcher, useT } from '../i18n';
+import { ThemeSwitcher } from '../theme';
 
 export type NavSection = 'home' | 'documents' | 'devices' | null;
 
@@ -28,6 +30,7 @@ const GoogleG = () => (
 export const Header: React.FC<HeaderProps> = ({ onGoHome, onOpenMyDocuments, onNavigateToSlug, active = null }) => {
   const { user, signOutUser } = useAuth();
   const { pendingCount } = useDevices();
+  const t = useT();
   const [searchSlug, setSearchSlug] = useState('');
   const [uploadsCount, setUploadsCount] = useState(0);
   const [isMobileSearchOpen, setIsMobileSearchOpen] = useState(false);
@@ -90,7 +93,7 @@ export const Header: React.FC<HeaderProps> = ({ onGoHome, onOpenMyDocuments, onN
           </span>
           <span className="leading-tight">
             <span className="block font-extrabold text-[17px] text-stone-900 tracking-tight">MakeTransfer</span>
-            <span className="hidden lg:block text-[11px] text-stone-400 font-medium">Share files with a link or a device ID</span>
+            <span className="hidden lg:block text-[11px] text-stone-400 font-medium">{t('hdr.tagline')}</span>
           </span>
         </button>
 
@@ -98,16 +101,16 @@ export const Header: React.FC<HeaderProps> = ({ onGoHome, onOpenMyDocuments, onN
         <nav className="hidden md:flex items-center gap-1 ml-2" aria-label="Main">
           <button id="btn-nav-upload" onClick={onGoHome} className={navBtn(active === 'home')}>
             <FileUp className="w-4 h-4" />
-            <span>Upload</span>
+            <span>{t('nav.upload')}</span>
           </button>
           <button id="btn-header-my-documents" onClick={onOpenMyDocuments} className={navBtn(active === 'documents')}>
             <Files className="w-4 h-4" />
-            <span>My Documents</span>
+            <span>{t('nav.documents')}</span>
             {uploadsCount > 0 && <span className="min-w-[18px] h-[18px] px-1 bg-indigo-600 text-white rounded-full text-[10px] flex items-center justify-center font-bold">{uploadsCount}</span>}
           </button>
           <button id="btn-header-devices" type="button" onClick={() => navigateToDevices()} className={navBtn(active === 'devices')}>
             <Smartphone className="w-4 h-4" />
-            <span>Devices</span>
+            <span>{t('nav.devices')}</span>
             {pendingCount > 0 && <span className="min-w-[18px] h-[18px] px-1 bg-pink-600 text-white rounded-full text-[10px] flex items-center justify-center font-bold">{pendingCount}</span>}
           </button>
         </nav>
@@ -122,11 +125,11 @@ export const Header: React.FC<HeaderProps> = ({ onGoHome, onOpenMyDocuments, onN
             type="text"
             value={searchSlug}
             onChange={(e) => setSearchSlug(e.target.value)}
-            placeholder="Paste a link or ID…"
+            placeholder={t('hdr.searchPlaceholder')}
             className="w-full pl-9 pr-9 py-2 text-xs bg-stone-100/80 border border-transparent rounded-xl text-stone-800 placeholder-stone-400 focus:outline-none focus:bg-white focus:border-indigo-300 focus:ring-2 focus:ring-indigo-500/15 transition-all font-mono"
           />
           {searchSlug.trim() && (
-            <button id="btn-desktop-search-submit" type="submit" aria-label="Open" className="absolute right-2 top-1/2 -translate-y-1/2 p-1 text-stone-400 hover:text-indigo-600">
+            <button id="btn-desktop-search-submit" type="submit" aria-label={t('common.open')} className="absolute right-2 top-1/2 -translate-y-1/2 p-1 text-stone-400 hover:text-indigo-600">
               <ArrowRight className="w-4 h-4" />
             </button>
           )}
@@ -136,11 +139,15 @@ export const Header: React.FC<HeaderProps> = ({ onGoHome, onOpenMyDocuments, onN
         <button
           id="btn-mobile-search-toggle"
           onClick={() => setIsMobileSearchOpen((v) => !v)}
-          aria-label="Search by link or ID"
+          aria-label={t('hdr.searchAria')}
           className={`md:hidden flex items-center justify-center w-9 h-9 rounded-xl transition-colors ${isMobileSearchOpen ? 'bg-indigo-600 text-white' : 'bg-stone-100 text-stone-700 hover:bg-stone-200/80'}`}
         >
           {isMobileSearchOpen ? <X className="w-4 h-4" /> : <Search className="w-4 h-4" />}
         </button>
+
+        {/* Language + theme */}
+        <LanguageSwitcher className="hidden md:inline-flex shrink-0" />
+        <ThemeSwitcher className="hidden md:inline-flex shrink-0" />
 
         {/* Account */}
         <div className="relative shrink-0" ref={userMenuRef}>
@@ -150,7 +157,7 @@ export const Header: React.FC<HeaderProps> = ({ onGoHome, onOpenMyDocuments, onN
                 id="btn-user-profile-menu"
                 onClick={() => setIsUserMenuOpen((v) => !v)}
                 className="flex items-center space-x-1.5 p-0.5 pr-1 sm:pr-2 rounded-full border border-stone-200 hover:border-stone-300 bg-white transition-all cursor-pointer"
-                aria-label="Account menu"
+                aria-label={t('hdr.account')}
               >
                 {user.photoURL ? (
                   <img src={user.photoURL} alt={user.displayName || 'Account'} className="w-8 h-8 rounded-full object-cover" referrerPolicy="no-referrer" />
@@ -169,21 +176,21 @@ export const Header: React.FC<HeaderProps> = ({ onGoHome, onOpenMyDocuments, onN
                     <p className="text-xs text-stone-500 truncate">{user.email}</p>
                     <span className="mt-2 inline-flex items-center space-x-1 text-[10px] font-semibold text-emerald-700 bg-emerald-50 px-2 py-0.5 rounded-full border border-emerald-200">
                       <Cloud className="w-3 h-3" />
-                      <span>Synced to your account</span>
+                      <span>{t('hdr.synced')}</span>
                     </span>
                   </div>
                   <div className="p-1.5">
                     <button onClick={() => { setIsUserMenuOpen(false); onOpenMyDocuments(); }} className="w-full flex items-center space-x-2.5 px-3 py-2.5 text-sm text-stone-700 hover:bg-stone-50 rounded-xl cursor-pointer">
                       <Files className="w-4 h-4 text-stone-400" />
-                      <span>My Documents ({uploadsCount})</span>
+                      <span>{t('nav.documents')} ({uploadsCount})</span>
                     </button>
                     <button onClick={() => { setIsUserMenuOpen(false); navigateToDevices(); }} className="w-full flex items-center space-x-2.5 px-3 py-2.5 text-sm text-stone-700 hover:bg-stone-50 rounded-xl cursor-pointer">
                       <Smartphone className="w-4 h-4 text-stone-400" />
-                      <span>Devices</span>
+                      <span>{t('nav.devices')}</span>
                     </button>
                     <button onClick={() => { setIsUserMenuOpen(false); signOutUser(); }} className="w-full flex items-center space-x-2.5 px-3 py-2.5 text-sm text-red-600 hover:bg-red-50 rounded-xl cursor-pointer">
                       <LogOut className="w-4 h-4" />
-                      <span>Sign out</span>
+                      <span>{t('hdr.signOut')}</span>
                     </button>
                   </div>
                 </div>
@@ -196,7 +203,7 @@ export const Header: React.FC<HeaderProps> = ({ onGoHome, onOpenMyDocuments, onN
               className="inline-flex items-center space-x-2 px-3 sm:px-4 py-2 text-xs font-bold text-stone-800 bg-white hover:bg-stone-50 border border-stone-300 hover:border-stone-400 rounded-xl shadow-xs transition-all cursor-pointer"
             >
               <GoogleG />
-              <span>Sign in</span>
+              <span>{t('hdr.signIn')}</span>
             </button>
           )}
         </div>
@@ -214,17 +221,17 @@ export const Header: React.FC<HeaderProps> = ({ onGoHome, onOpenMyDocuments, onN
                 type="text"
                 value={searchSlug}
                 onChange={(e) => setSearchSlug(e.target.value)}
-                placeholder="Paste a link, ID or slug…"
+                placeholder={t('hdr.searchPlaceholderMobile')}
                 className="w-full pl-9 pr-8 py-2.5 text-sm bg-white border border-stone-300 rounded-xl text-stone-900 placeholder-stone-400 focus:outline-none focus:border-indigo-400 focus:ring-2 focus:ring-indigo-500/15 font-mono"
               />
               {searchSlug.trim() && (
-                <button type="button" onClick={() => setSearchSlug('')} aria-label="Clear" className="absolute right-2.5 top-1/2 -translate-y-1/2 text-stone-400 hover:text-stone-700 p-0.5">
+                <button type="button" onClick={() => setSearchSlug('')} aria-label={t('common.clear')} className="absolute right-2.5 top-1/2 -translate-y-1/2 text-stone-400 hover:text-stone-700 p-0.5">
                   <X className="w-4 h-4" />
                 </button>
               )}
             </div>
             <button id="btn-mobile-search-go" type="submit" disabled={!searchSlug.trim()} className="px-4 py-2.5 bg-indigo-600 disabled:bg-stone-300 text-white rounded-xl text-sm font-bold flex items-center gap-1.5">
-              <span>Go</span>
+              <span>{t('common.go')}</span>
               <ArrowRight className="w-4 h-4" />
             </button>
           </form>

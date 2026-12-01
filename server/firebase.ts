@@ -31,6 +31,7 @@ export function isQuotaExhausted(): boolean {
 }
 
 export function getFirestoreDB() {
+  if (process.env.DISABLE_FIRESTORE === '1') return null; // tests / offline development
   if (dbInstance) return dbInstance;
   try {
     const configPath = path.join(process.cwd(), 'firebase-applet-config.json');

@@ -3,10 +3,13 @@ import { AlertTriangle, CheckCircle2, FileText, Loader2, Wifi } from 'lucide-rea
 import { useDevices } from '../context/DeviceContext';
 import { formatBytes } from '../lib/format';
 import { navigateToDevices } from '../lib/nav';
+import { useT } from '../i18n';
+import { LookalikeBadge } from './DevicesExtras';
 
 // Global overlays: "X wants to send you files" prompts + progress of direct transfers being received.
 export const IncomingTransferModal: React.FC = () => {
   const { requests, receives, acceptRequest, declineRequest } = useDevices();
+  const t = useT();
   const request = requests[0];
 
   return (
@@ -19,10 +22,9 @@ export const IncomingTransferModal: React.FC = () => {
                 <Wifi className="w-5 h-5" />
               </span>
               <div className="min-w-0">
-                <h3 className="text-base font-bold text-stone-900">Incoming direct transfer</h3>
+                <h3 className="text-base font-bold text-stone-900">{t('inc.title')}</h3>
                 <p className="text-xs text-stone-500 mt-0.5">
-                  <strong className="text-stone-800">{request.fromName}</strong> <span className="font-mono">({request.fromId})</span> wants to send you{' '}
-                  {request.files.length === 1 ? 'a file' : `${request.files.length} files`} ({formatBytes(request.totalSize)}).
+                  {t('inc.wants', { name: request.fromName, id: request.fromId, what: request.files.length === 1 ? t('inc.aFile') : t('inc.nFiles', { n: request.files.length }), size: formatBytes(request.totalSize) })}
                 </p>
               </div>
             </div>
@@ -37,28 +39,29 @@ export const IncomingTransferModal: React.FC = () => {
                   <span className="font-mono text-stone-400 shrink-0">{formatBytes(f.size)}</span>
                 </li>
               ))}
-              {request.files.length > 30 && <li className="text-stone-400">…and {request.files.length - 30} more</li>}
+              {request.files.length > 30 && <li className="text-stone-400">{t('inc.more', { n: request.files.length - 30 })}</li>}
             </ul>
 
+            {request.lookalike && <LookalikeBadge name={request.lookalike.name} blocked={request.lookalike.blocked} />}
             <p className="text-[11px] text-stone-400 leading-relaxed">
-              The file goes straight from their device to yours. Only accept files from people you know.
+              {t('inc.safety')}
             </p>
 
             <div className="flex items-center justify-end space-x-2">
-              {requests.length > 1 && <span className="text-[11px] text-stone-400 mr-auto">{requests.length - 1} more waiting</span>}
+              {requests.length > 1 && <span className="text-[11px] text-stone-400 mr-auto">{t('inc.waiting', { n: requests.length - 1 })}</span>}
               <button
                 type="button"
                 onClick={() => declineRequest(request.id)}
                 className="px-4 py-2 bg-white border border-stone-300 hover:bg-stone-50 text-stone-700 rounded-xl text-xs font-bold cursor-pointer"
               >
-                Decline
+                {t('common.decline')}
               </button>
               <button
                 type="button"
                 onClick={() => acceptRequest(request.id)}
                 className="px-4 py-2 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl text-xs font-bold shadow-md shadow-indigo-500/20 cursor-pointer"
               >
-                Accept
+                {t('common.accept')}
               </button>
             </div>
           </div>
@@ -79,7 +82,7 @@ export const IncomingTransferModal: React.FC = () => {
                     <AlertTriangle className="w-4 h-4 text-red-600 shrink-0" />
                   )}
                   <span className="truncate">
-                    {r.status === 'receiving' ? `Receiving from ${r.fromName}` : r.status === 'done' ? 'Received' : 'Transfer failed'}
+                    {r.status === 'receiving' ? t(r.kind === 'download' ? 'inc.opening' : 'inc.receiving', { name: r.kind === 'download' ? (r.name || '') : r.fromName }) : r.status === 'done' ? (r.kind === 'download' ? t('inc.opened') : t('inc.received')) : t('inc.failed')}
                   </span>
                 </span>
                 <span className="font-mono text-stone-500">{r.status === 'error' ? '' : `${r.percent}%`}</span>
@@ -91,9 +94,10 @@ export const IncomingTransferModal: React.FC = () => {
                   <div className="h-full bg-indigo-600 transition-all" style={{ width: `${r.percent}%` }} />
                 </div>
               )}
-              {r.status === 'done' && (
-                <button type="button" onClick={navigateToDevices} className="text-[11px] font-bold text-indigo-600 hover:text-indigo-800 cursor-pointer">
-                  Open Devices to save the file
+              {r.notice && <p className="text-[11px] text-amber-700 font-semibold">{r.notice}</p>}
+              {r.status === 'done' && r.kind !== 'download' && (
+                <button type="button" onClick={() => navigateToDevices()} className="text-[11px] font-bold text-indigo-600 hover:text-indigo-800 cursor-pointer">
+                  {t('inc.openDevices')}
                 </button>
               )}
             </div>

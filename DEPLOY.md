@@ -74,3 +74,12 @@ npm run dev        # http://localhost:3000 (frontend + backend together)
   Deploy them once: `firebase deploy --only firestore`. Without them everything still works while the server stays
   up, but device IDs / inbox items are forgotten when Render restarts.
 - No new npm packages and no new environment variables.
+
+## Deploy checklist (v2 features)
+1. Render > maketransfer-api > Environment: set `SESSION_SECRET`, `FIREBASE_API_KEY`; optional `VIRUSTOTAL_API_KEY`, `R2_*`, `TRUST_PROXY_HOPS`.
+2. `npm install && npm run build && npx tsx tests/server.test.ts` (should print "16 server checks passed").
+3. `git add -A && git commit -m "MakeTransfer v2" && git push` (Render redeploys the API).
+4. `npm run build:web && firebase deploy --only hosting:maketransfer,firestore`
+5. Two-device smoke test: send direct, send to an offline device, open a room.
+
+One command: `npm install && npm run build && git add -A && git commit -m "MakeTransfer v2" && git push && npm run build:web && firebase deploy --only hosting:maketransfer,firestore`

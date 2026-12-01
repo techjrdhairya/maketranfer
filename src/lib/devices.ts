@@ -1,5 +1,7 @@
 // Client helpers for device IDs, the relay inbox and signalling.
 import { apiUrl, API_BASE } from './apiBase';
+import type { EncInfo } from './e2ee';
+import { getKeys, rotateKeys } from './e2ee';
 
 export interface DeviceIdentity {
   deviceId: string;
@@ -7,10 +9,33 @@ export interface DeviceIdentity {
   name: string;
 }
 
+export interface ReceiveRules {
+  images: boolean;
+  documents: boolean;
+  archives: boolean;
+  executables: boolean;
+  other: boolean;
+  dailyCapMB: number; // per sender per day, 0 = no cap
+}
+
+export const DEFAULT_RULES: ReceiveRules = { images: true, documents: true, archives: true, executables: false, other: true, dailyCapMB: 0 };
+
+export interface ServerConfig {
+  r2: boolean;
+  maxServerFileBytes: number;
+}
+export const DEFAULT_CONFIG: ServerConfig = { r2: false, maxServerFileBytes: 50 * 1024 * 1024 };
+
 export interface DeviceSettings {
   allowAnyone: boolean;
   trusted: string[];
   blocked: string[];
+  peers: Record<string, string>; // names of trusted / blocked devices
+  rules: ReceiveRules;
+  historyOptIn: boolean;
+  linked: boolean;
+  nextRenameAt: number; // epoch ms, 0 = can rename now
+  pubKey: string | null;
 }
 
 export type TransferStatus =
@@ -36,6 +61,10 @@ export interface TransferInfo {
   expiresAt: string;
   status: TransferStatus;
   flagged?: boolean;
+  enc?: EncInfo; // present when the file is end-to-end encrypted
+  viaR2?: boolean;
+  lookalike?: { name: string; blocked: boolean };
+  scan?: 'clean' | 'suspicious' | 'malicious' | 'unknown';
 }
 
 export interface LookupResult {
@@ -43,6 +72,7 @@ export interface LookupResult {
   deviceId?: string;
   name?: string;
   online?: boolean;
+  pubKey?: string; // receiver's public encryption key (absent: cannot receive encrypted files yet)
 }
 
 const STORAGE_KEY = 'maketransfer_device_v1';
@@ -153,13 +183,15 @@ const post = (path: string, body: any, timeoutMs?: number) =>
 const auth = (id: DeviceIdentity) => ({ deviceId: id.deviceId, deviceKey: id.deviceKey });
 
 // Register this browser (or restore it after a server restart). Creates a new identity when none is stored.
-export async function registerDevice(): Promise<{ identity: DeviceIdentity; settings: DeviceSettings }> {
+export async function registerDevice(): Promise<{ identity: DeviceIdentity; settings: DeviceSettings; config: ServerConfig }> {
   const stored = readIdentity();
+  const keys = await getKeys().catch(() => null);
   try {
     const data = await post('/api/devices/register', {
       deviceId: stored?.deviceId,
       deviceKey: stored?.deviceKey,
       name: stored?.name || guessDeviceName(),
+      pubKey: keys?.pub,
     });
     const identity: DeviceIdentity = {
       deviceId: data.device.deviceId,
@@ -167,7 +199,7 @@ export async function registerDevice(): Promise<{ identity: DeviceIdentity; sett
       name: data.device.name,
     };
     writeIdentity(identity);
-    return { identity, settings: toSettings(data.device) };
+    return { identity, settings: toSettings(data.device), config: toConfig(data.config) };
   } catch (err) {
     // Our stored ID was claimed by someone else: start over with a fresh one
     if (err instanceof DeviceApiError && err.code === 'ID_TAKEN') {
@@ -182,6 +214,17 @@ export const toSettings = (d: any): DeviceSettings => ({
   allowAnyone: d?.allowAnyone !== false,
   trusted: d?.trusted || [],
   blocked: d?.blocked || [],
+  peers: d?.peers || {},
+  rules: { ...DEFAULT_RULES, ...(d?.rules || {}) },
+  historyOptIn: !!d?.historyOptIn,
+  linked: !!d?.linked,
+  nextRenameAt: Number(d?.nextRenameAt) || 0,
+  pubKey: d?.pubKey || null,
+});
+
+export const toConfig = (c: any): ServerConfig => ({
+  r2: !!c?.r2,
+  maxServerFileBytes: Number(c?.maxServerFileBytes) > 0 ? Number(c.maxServerFileBytes) : DEFAULT_CONFIG.maxServerFileBytes,
 });
 
 export async function createSession(identity: DeviceIdentity): Promise<string> {
@@ -208,22 +251,108 @@ export async function removeTransferApi(identity: DeviceIdentity, tid: string) {
 
 export async function updateDeviceSettings(
   identity: DeviceIdentity,
-  patch: { name?: string; allowAnyone?: boolean; trust?: string; untrust?: string; block?: string; unblock?: string }
+  patch: { name?: string; allowAnyone?: boolean; trust?: string; untrust?: string; block?: string; unblock?: string; rules?: Partial<ReceiveRules> }
 ): Promise<{ name: string; settings: DeviceSettings }> {
   const data = await post('/api/devices/settings', { ...auth(identity), ...patch });
   return { name: data.device.name, settings: toSettings(data.device) };
 }
 
 export async function rotateDevice(identity: DeviceIdentity): Promise<{ identity: DeviceIdentity; settings: DeviceSettings }> {
-  const data = await post('/api/devices/rotate', auth(identity));
+  const keys = await rotateKeys(); // a new ID always comes with a new key pair
+  const data = await post('/api/devices/rotate', { ...auth(identity), pubKey: keys?.pub });
   const next: DeviceIdentity = { deviceId: data.device.deviceId, deviceKey: data.deviceKey, name: data.device.name };
   writeIdentity(next);
   return { identity: next, settings: toSettings(data.device) };
 }
 
-export async function sendTransferViaServer(identity: DeviceIdentity, toDeviceId: string, slug: string, managementToken: string, note?: string) {
-  return post('/api/devices/send', { ...auth(identity), toDeviceId: formatDeviceId(toDeviceId), slug, managementToken, note }, 120000);
+export async function sendTransferViaServer(
+  identity: DeviceIdentity,
+  toDeviceId: string,
+  slug: string,
+  managementToken: string,
+  extra: { note?: string; filename?: string; enc?: EncInfo } = {}
+) {
+  return post('/api/devices/send', { ...auth(identity), toDeviceId: formatDeviceId(toDeviceId), slug, managementToken, ...extra }, 120000);
 }
+
+/** Ask before uploading: would the receiver accept these files from me? Throws a DeviceApiError(403/413) with a clear message. */
+export async function precheckSend(identity: DeviceIdentity, toDeviceId: string, files: Array<{ name: string; size: number }>, mode: 'server' | 'direct') {
+  return post('/api/devices/precheck', { ...auth(identity), toDeviceId: formatDeviceId(toDeviceId), files: files.map((f) => ({ name: f.name, size: f.size })), mode }, 30000);
+}
+
+// ---------- Cloudflare R2 (only when the server reports config.r2) ----------
+export async function r2Init(identity: DeviceIdentity, body: { toDeviceId?: string; roomCode?: string; filename: string; size: number; enc?: EncInfo }): Promise<{ url: string; uploadId: string }> {
+  return post('/api/devices/r2/init', { ...auth(identity), ...body, toDeviceId: body.toDeviceId ? formatDeviceId(body.toDeviceId) : undefined });
+}
+export async function r2Complete(identity: DeviceIdentity, uploadId: string) {
+  return post('/api/devices/r2/complete', { ...auth(identity), uploadId }, 60000);
+}
+/** PUT a blob to a presigned URL with progress. */
+export function putToUrl(url: string, blob: Blob, onProgress?: (pct: number) => void, isAborted?: () => boolean): Promise<void> {
+  return new Promise((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    xhr.open('PUT', url);
+    xhr.upload.onprogress = (e) => {
+      if (e.lengthComputable) onProgress?.(Math.round((e.loaded / e.total) * 100));
+      if (isAborted?.()) xhr.abort();
+    };
+    xhr.onload = () => (xhr.status >= 200 && xhr.status < 300 ? resolve() : reject(new DeviceApiError(`Upload failed (HTTP ${xhr.status}).`, xhr.status, 'R2_PUT')));
+    xhr.onerror = () => reject(new DeviceApiError('The upload was interrupted. Check your connection and try again.', 0, 'NETWORK'));
+    xhr.onabort = () => reject(new DeviceApiError('Cancelled.', 0, 'ABORTED'));
+    xhr.send(blob);
+  });
+}
+
+// ---------- virus check (receiver sends only a hash) ----------
+export async function scanHash(identity: DeviceIdentity, tid: string, sha256: string): Promise<{ enabled: boolean; verdict?: string; block?: boolean }> {
+  return post('/api/devices/scan', { ...auth(identity), tid, sha256 }, 20000);
+}
+
+// ---------- pairing ----------
+export const createPairCode = (id: DeviceIdentity): Promise<{ code: string; expiresAt: number }> => post('/api/devices/pair/create', auth(id));
+export const redeemPairCode = (id: DeviceIdentity, code: string): Promise<{ peer: { id: string; name: string } }> => post('/api/devices/pair/redeem', { ...auth(id), code });
+
+// ---------- nearby ----------
+export interface NearbyDevice { deviceId: string; name: string; online: boolean }
+export const nearbyBeat = (id: DeviceIdentity, enabled: boolean) => post('/api/devices/nearby/beat', { ...auth(id), enabled }, 20000);
+export const nearbyList = (id: DeviceIdentity): Promise<{ enabled: boolean; devices: NearbyDevice[] }> => post('/api/devices/nearby/list', auth(id), 20000);
+
+// ---------- rooms ----------
+export interface RoomFile { id: string; fromId: string; fromName: string; filename: string; size: number; createdAt: string; expiresAt: string; flagged: boolean }
+export interface RoomState {
+  code: string;
+  isCreator: boolean;
+  createdAt: string;
+  expiresAt: string;
+  maxMembers: number;
+  maxFiles: number;
+  members: Array<{ deviceId: string; name: string; online: boolean; isCreator: boolean }>;
+  files: RoomFile[];
+}
+export const roomCreate = (id: DeviceIdentity): Promise<{ room: RoomState }> => post('/api/rooms/create', auth(id));
+export const roomJoin = (id: DeviceIdentity, code: string): Promise<{ room: RoomState }> => post('/api/rooms/join', { ...auth(id), code });
+export const roomState = (id: DeviceIdentity, code: string): Promise<{ room: RoomState }> => post('/api/rooms/state', { ...auth(id), code });
+export const roomsMine = (id: DeviceIdentity): Promise<{ rooms: Array<{ code: string; isCreator: boolean; members: number; files: number; expiresAt: string }> }> => post('/api/rooms/mine', auth(id));
+export const roomAdd = (id: DeviceIdentity, code: string, slug: string, managementToken: string): Promise<{ room: RoomState }> => post('/api/rooms/add', { ...auth(id), code, slug, managementToken }, 120000);
+export const roomRemoveFile = (id: DeviceIdentity, code: string, fileId: string) => post('/api/rooms/remove-file', { ...auth(id), code, fileId });
+export const roomLeave = (id: DeviceIdentity, code: string) => post('/api/rooms/leave', { ...auth(id), code });
+export const roomClose = (id: DeviceIdentity, code: string) => post('/api/rooms/close', { ...auth(id), code });
+export const roomFileUrl = (code: string, fileId: string, sid: string) => apiUrl(`/api/rooms/${encodeURIComponent(code)}/files/${encodeURIComponent(fileId)}/download?sid=${encodeURIComponent(sid)}`);
+export const roomShortLink = (code: string) => `${window.location.origin}/room/${code}`;
+
+// ---------- account ("My devices") ----------
+export interface LinkedDevice { deviceId: string; name: string; online: boolean; lastSeen: number | null; createdAt: string }
+export const accountLink = (id: DeviceIdentity, idToken: string) => post('/api/account/link', { ...auth(id), idToken });
+export const accountUnlink = (id: DeviceIdentity) => post('/api/account/unlink', auth(id));
+export const accountDevices = (idToken: string): Promise<{ devices: LinkedDevice[] }> => post('/api/account/devices', { idToken });
+export const accountRename = (idToken: string, deviceId: string, name: string) => post('/api/account/rename', { idToken, deviceId, name });
+export const accountRevoke = (idToken: string, deviceId: string) => post('/api/account/revoke', { idToken, deviceId });
+
+// ---------- server-side history (opt-in, 30 days, metadata only) ----------
+export interface ServerHistoryItem { id: string; dir: 'sent' | 'received'; name: string; size: number; peerId?: string; peerName: string; mode: 'direct' | 'server'; enc?: boolean; at: number }
+export const historyGet = (id: DeviceIdentity, optIn?: boolean): Promise<{ optIn: boolean; items: ServerHistoryItem[] }> => post('/api/devices/history', { ...auth(id), optIn });
+export const historyLog = (id: DeviceIdentity, entries: Array<Omit<ServerHistoryItem, 'enc'>>) => post('/api/devices/history/log', { ...auth(id), entries }, 20000);
+export const historyClear = (id: DeviceIdentity) => post('/api/devices/history/clear', auth(id));
 
 export async function postSignal(sid: string, toDeviceId: string, type: string, tid: string, payload?: any) {
   return post('/api/devices/signal', { sid, toDeviceId, type, tid, payload }, 20000);

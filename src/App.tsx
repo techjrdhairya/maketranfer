@@ -41,6 +41,12 @@ export default function App() {
         window.history.replaceState({}, '', `/devices?to=${encodeURIComponent(shortSend[1].toUpperCase())}`);
         path = '/devices';
       }
+      const room = path.match(/^\/room\/([A-Za-z0-9]{4})\/?$/);
+      if (room) {
+        // Short room link: open Devices with the room code to join
+        window.history.replaceState({}, '', `/devices?room=${room[1].toUpperCase()}`);
+        path = '/devices';
+      }
       const searchParams = new URLSearchParams(window.location.search);
       const querySlug = searchParams.get('d');
 

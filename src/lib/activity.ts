@@ -11,6 +11,7 @@ export interface ActivityItem {
   peerName: string;
   peerId?: string;
   mode: 'direct' | 'server';
+  enc?: boolean;
   at: number;
 }
 
@@ -24,12 +25,14 @@ export function getActivity(): ActivityItem[] {
   }
 }
 
-export function logActivity(item: Omit<ActivityItem, 'id' | 'at'>) {
+export function logActivity(item: Omit<ActivityItem, 'id' | 'at'>): ActivityItem {
+  const entry: ActivityItem = { ...item, id: Math.random().toString(36).slice(2) + Date.now().toString(36).slice(-4), at: Date.now() };
   try {
-    const list = [{ ...item, id: Math.random().toString(36).slice(2), at: Date.now() }, ...getActivity()].slice(0, MAX_ITEMS);
+    const list = [entry, ...getActivity()].slice(0, MAX_ITEMS);
     localStorage.setItem(KEY, JSON.stringify(list));
     window.dispatchEvent(new Event('maketransfer:activity_updated'));
   } catch { /* storage blocked */ }
+  return entry;
 }
 
 export function clearActivity() {

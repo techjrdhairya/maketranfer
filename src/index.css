@@ -20,3 +20,82 @@
 body {
   font-family: var(--font-sans);
 }
+
+/* ---- Dark mode ----
+   Class-based (`.dark` on <html>, set by src/theme.tsx and the inline script in index.html).
+   The neutral scale is inverted through its CSS variables, so every existing
+   text-/bg-/border-stone-* class flips without touching components. */
+@custom-variant dark (&:where(.dark, .dark *));
+
+.dark {
+  color-scheme: dark;
+  --color-stone-50: #0e1626;
+  --color-stone-100: #1b2539;
+  --color-stone-200: #2c374c;
+  --color-stone-300: #44516a;
+  --color-stone-400: #6b7a93;
+  --color-stone-500: #94a3b8;
+  --color-stone-600: #b0bccd;
+  --color-stone-700: #cbd5e1;
+  --color-stone-800: #e2e8f0;
+  --color-stone-900: #f1f5f9;
+  --color-stone-950: #f8fafc;
+  --color-slate-50: #0a1020;
+  --color-slate-100: #1b2539;
+  --color-slate-200: #2c374c;
+  --color-slate-300: #44516a;
+  --color-slate-600: #b0bccd;
+  --color-slate-700: #cbd5e1;
+  --color-slate-900: #f1f5f9;
+}
+.dark body { background-color: #0a1020; color: #f1f5f9; }
+.dark .bg-white { background-color: #121b2f; }
+.dark .border-white { border-color: #121b2f; }
+.dark .to-white { --tw-gradient-to: #121b2f; }
+
+/* Dark "inverted" chips and buttons: the inverted scale makes them light, so give them dark text. */
+.dark :is(.bg-stone-700, .bg-stone-800, .bg-stone-900, .bg-stone-950).text-white { color: #0f172a; }
+.dark .hover\:bg-stone-800:hover, .dark .hover\:bg-stone-700:hover { background-color: #e2e8f0; }
+/* Overlays / backdrops */
+.dark [class*="bg-stone-900/"], .dark [class*="bg-stone-950/"] { background-color: rgb(0 0 0 / 0.65); }
+
+/* Tinted status surfaces */
+.dark .bg-emerald-50, .dark .bg-emerald-100 { background-color: rgb(16 185 129 / 0.14); }
+.dark .bg-red-50, .dark .bg-red-100 { background-color: rgb(239 68 68 / 0.14); }
+.dark .bg-amber-50, .dark .bg-amber-100 { background-color: rgb(245 158 11 / 0.14); }
+.dark .bg-indigo-50 { background-color: rgb(99 102 241 / 0.16); }
+.dark .bg-violet-50 { background-color: rgb(139 92 246 / 0.16); }
+.dark .bg-pink-50 { background-color: rgb(236 72 153 / 0.14); }
+.dark .bg-sky-50, .dark .bg-sky-100, .dark .bg-blue-100 { background-color: rgb(14 165 233 / 0.14); }
+.dark .bg-orange-50 { background-color: rgb(249 115 22 / 0.14); }
+
+/* Hue text: lighten the 500-950 shades for contrast on dark surfaces */
+.dark :is(.text-emerald-500, .text-emerald-600, .text-emerald-700, .text-emerald-800, .text-emerald-900, .text-emerald-950) { color: #6ee7b7; }
+.dark :is(.text-red-500, .text-red-600, .text-red-700, .text-red-800) { color: #fca5a5; }
+.dark :is(.text-amber-500, .text-amber-600, .text-amber-700, .text-amber-800, .text-amber-900, .text-amber-950) { color: #fcd34d; }
+.dark :is(.text-indigo-500, .text-indigo-600, .text-indigo-700, .text-indigo-800, .text-indigo-900) { color: #a5b4fc; }
+.dark :is(.text-violet-600, .text-purple-500, .text-pink-600) { color: #c4b5fd; }
+.dark :is(.text-sky-500, .text-sky-600, .text-sky-700, .text-blue-500, .text-blue-600, .text-blue-800) { color: #7dd3fc; }
+/* Keep white text on solid brand buttons and the gradient logo */
+.dark :is(.bg-indigo-600, .bg-indigo-700, .bg-emerald-600, .bg-red-600, .bg-red-700, .bg-blue-600, .bg-pink-600, .bg-amber-600)[class*="text-white"] { color: #fff; }
+
+/* Tinted borders */
+.dark :is(.border-emerald-100, .border-emerald-200, .border-emerald-300) { border-color: rgb(16 185 129 / 0.35); }
+.dark :is(.border-red-200, .border-red-300, .border-red-800) { border-color: rgb(239 68 68 / 0.4); }
+.dark :is(.border-amber-200, .border-amber-300, .border-amber-800) { border-color: rgb(245 158 11 / 0.4); }
+.dark :is(.border-indigo-100, .border-indigo-200, .border-indigo-300) { border-color: rgb(99 102 241 / 0.45); }
+.dark :is(.border-orange-200, .border-purple-800) { border-color: rgb(249 115 22 / 0.4); }
+.dark input, .dark textarea, .dark select { color-scheme: dark; }
+.dark ::placeholder { color: #6b7a93; }
+
+/* Always-dark viewers (code, media, images) keep the original neutral scale. */
+.dark .keep-dark {
+  --color-stone-50: #f8fafc; --color-stone-100: #f1f5f9; --color-stone-200: #e2e8f0;
+  --color-stone-300: #cbd5e1; --color-stone-400: #94a3b8; --color-stone-500: #64748b;
+  --color-stone-600: #475569; --color-stone-700: #334155; --color-stone-800: #1e293b;
+  --color-stone-900: #0f172a; --color-stone-950: #020617;
+}
+.dark .keep-dark :is(.bg-stone-700, .bg-stone-800, .bg-stone-900, .bg-stone-950).text-white { color: #fff; }
+.dark .keep-dark[class*="bg-stone-900/"], .dark .keep-dark [class*="bg-stone-950/"], .dark .keep-dark [class*="bg-stone-900/"] { background-color: revert-layer; }
+.dark .from-indigo-50\/70 { --tw-gradient-from: rgb(99 102 241 / 0.12); }
+.dark :is(.bg-white\/70, .bg-white\/85, .bg-white\/95) { background-color: rgb(18 27 47 / 0.88); }

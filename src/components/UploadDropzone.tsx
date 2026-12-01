@@ -95,10 +95,13 @@ async function scanFilesFromDataTransfer(dataTransfer: DataTransfer): Promise<St
   return results;
 }
 
+import { useT } from '../i18n';
+
 export const UploadDropzone: React.FC<UploadDropzoneProps> = ({
   onUploadSuccess,
   onMultiUploadSuccess,
 }) => {
+  const t = useT();
   const [isDragging, setIsDragging] = useState(false);
   const [uploadProgress, setUploadProgress] = useState<number>(0);
   const [uploadStatusText, setUploadStatusText] = useState<string>('');
@@ -331,10 +334,10 @@ export const UploadDropzone: React.FC<UploadDropzoneProps> = ({
               </div>
               <div>
                 <h3 className="text-base font-bold text-stone-900">
-                  {stagedFiles.length} Files Selected
+                  {t('up.filesSelected', { n: stagedFiles.length })}
                 </h3>
                 <p className="text-xs text-stone-500 font-mono">
-                  {formatBytes(totalStagedSize)} total
+                  {t('up.total', { size: formatBytes(totalStagedSize) })}
                 </p>
               </div>
             </div>
@@ -345,7 +348,7 @@ export const UploadDropzone: React.FC<UploadDropzoneProps> = ({
                 setErrorMessage(null);
               }}
               className="p-1.5 text-stone-400 hover:text-stone-700 rounded-lg hover:bg-stone-100 cursor-pointer"
-              title="Cancel"
+              title={t('common.cancel')}
             >
               <X className="w-5 h-5" />
             </button>
@@ -390,7 +393,7 @@ export const UploadDropzone: React.FC<UploadDropzoneProps> = ({
                   )}
                 </div>
                 <p className="text-[11px] text-stone-500 mt-1.5 leading-normal">
-                  Generates {stagedFiles.length} separate links. Each file can be shared, viewed, or protected independently.
+                  {t('up.generates', { n: stagedFiles.length })}
                 </p>
               </button>
 
@@ -451,8 +454,8 @@ export const UploadDropzone: React.FC<UploadDropzoneProps> = ({
           {/* Files List Preview */}
           <div className="space-y-2">
             <div className="flex items-center justify-between text-xs text-stone-500 font-medium px-1">
-              <span>Files to include ({stagedFiles.length})</span>
-              <span>Size</span>
+              <span>{t('up.include', { n: stagedFiles.length })}</span>
+              <span>{t('up.size')}</span>
             </div>
 
             <div className="max-h-52 overflow-y-auto border border-stone-200 rounded-xl divide-y divide-stone-100 bg-stone-50/50">
@@ -547,7 +550,7 @@ export const UploadDropzone: React.FC<UploadDropzoneProps> = ({
               </div>
 
               <div className="space-y-1">
-                <p className="font-bold text-stone-900 text-base">{uploadStatusText || 'Uploading documents...'}</p>
+                <p className="font-bold text-stone-900 text-base">{uploadStatusText || t('up.uploading')}</p>
               </div>
 
               {/* Progress bar */}
@@ -570,10 +573,10 @@ export const UploadDropzone: React.FC<UploadDropzoneProps> = ({
 
               <div className="space-y-1.5">
                 <p className="text-base sm:text-lg font-bold text-stone-900">
-                  Choose documents or drag & drop files / folders
+                  {t('up.choose')}
                 </p>
                 <p className="text-xs sm:text-sm text-stone-500 max-w-md mx-auto">
-                  Upload single documents, folders, or create different links for multiple files
+                  {t('up.sub')}
                 </p>
               </div>
 
@@ -587,7 +590,7 @@ export const UploadDropzone: React.FC<UploadDropzoneProps> = ({
                   className="inline-flex items-center space-x-1.5 px-4 py-2 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl text-xs font-semibold shadow-xs transition-colors cursor-pointer"
                 >
                   <FileText className="w-3.5 h-3.5" />
-                  <span>Choose File</span>
+                  <span>{t('up.btnFile')}</span>
                 </button>
 
                 <button
@@ -595,7 +598,7 @@ export const UploadDropzone: React.FC<UploadDropzoneProps> = ({
                   className="inline-flex items-center space-x-1.5 px-4 py-2 bg-amber-50 hover:bg-amber-100 text-amber-900 border border-amber-300/80 rounded-xl text-xs font-semibold transition-colors shadow-2xs cursor-pointer"
                 >
                   <FolderUp className="w-3.5 h-3.5 text-amber-700" />
-                  <span>Upload Entire Folder</span>
+                  <span>{t('up.btnFolder')}</span>
                 </button>
 
                 <button
@@ -603,12 +606,12 @@ export const UploadDropzone: React.FC<UploadDropzoneProps> = ({
                   className="inline-flex items-center space-x-1.5 px-4 py-2 bg-emerald-50 hover:bg-emerald-100 text-emerald-900 border border-emerald-300 rounded-xl text-xs font-semibold transition-colors cursor-pointer"
                 >
                   <Files className="w-3.5 h-3.5 text-emerald-700" />
-                  <span>Multiple Files (Individual Links)</span>
+                  <span>{t('up.btnMulti')}</span>
                 </button>
               </div>
 
               <p className="text-[11px] text-stone-400 font-medium">
-                Unlimited file & folder size • Choice of single bundle or separate links
+                {t('up.unlimited')}
               </p>
             </div>
           )}
@@ -620,7 +623,7 @@ export const UploadDropzone: React.FC<UploadDropzoneProps> = ({
         <div className="flex items-start space-x-2.5 p-4 rounded-2xl bg-red-50 border border-red-200 text-red-800 text-xs">
           <AlertCircle className="w-4 h-4 text-red-600 shrink-0 mt-0.5" />
           <div className="flex-1">
-            <p className="font-semibold">Upload Notice</p>
+            <p className="font-semibold">{t('up.notice')}</p>
             <p className="text-red-700 mt-0.5">{errorMessage}</p>
           </div>
           <button

@@ -32,7 +32,7 @@ export const ImageViewer: React.FC<ImageViewerProps> = ({ slug, filename, access
 
   return (
     <div
-      className={`relative bg-stone-900/95 rounded-xl border border-stone-800 shadow-sm overflow-hidden flex flex-col ${
+      className={`keep-dark relative bg-stone-900/95 rounded-xl border border-stone-800 shadow-sm overflow-hidden flex flex-col ${
         isFullscreen ? 'fixed inset-4 z-50 rounded-2xl shadow-2xl' : 'min-h-[500px] max-h-[700px] w-full'
       }`}
     >

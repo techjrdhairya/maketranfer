@@ -1,0 +1,82 @@
+# Changelog
+
+All 13 features below are additive. Send, receive, inbox, server fallback and the share flow keep working
+when every optional service is unconfigured. "Two-device test" = open the site on device A and device B
+(two browsers or a phone and a laptop), each gets its own ID on first visit.
+
+Firestore: new mirror collections `mtRooms` and `mtHistory` (rules updated, see end). No new indexes.
+No new npm dependencies.
+
+## A1. End-to-end encryption for the server inbox
+- Each browser makes an ECDH P-256 key pair (private key non-extractable, kept in IndexedDB). Only the public key is registered.
+- Files sent via the server are encrypted in the browser (AES-GCM, chunked, filename authenticated) before upload; the server stores ciphertext only and the receiver decrypts on download. Lock badge shows on encrypted items.
+- Rotating the device ID replaces the key pair and discards pending encrypted items.
+- Env vars: none.
+- Test: A sends a file to B's ID while B is offline (close B's tab). Reopen B: inbox row shows the lock; download opens normally. Check the Firestore `mtTransfers` blob is unreadable.
+- Limits: if the receiver has no key (older client) the file is sent unencrypted and the sender sees a warning. Encryption protects content, not file name/size metadata declared at send time.
+
+## A2. Verified display names and anti-impersonation
+- Names are validated (max 40, no control characters), renamed at most once per hour, and compared with a homoglyph-folding "skeleton". A sender whose name looks like one of your known/blocked devices but has a different ID gets a warning badge in the request prompt and inbox.
+- Env vars: none.
+- Test: A renames to "Raj". B trusts A. Create device C named "Rаj" (Cyrillic а): B sees the look-alike warning on C's request.
+- Limits: heuristic, not proof of identity.
+
+## A3. Per-device receiving rules
+- Privacy > "What I accept": images, documents, archives, other, programs/installers (off by default), optional daily cap per sender. Enforced before sending (precheck), at direct requests, and at R2 upload init.
+- Env vars: none.
+- Test: on B turn off Archives, A tries to send a .zip: A is refused before upload with a plain message.
+- Limits: rules apply to the sender-declared filename/type; daily caps are kept in memory and reset on server restart.
+
+## A4. Optional VirusTotal hook
+- Off unless `VIRUSTOTAL_API_KEY` is set. Hash lookups only (no file upload). Plain files are hashed on the server; encrypted files are hashed in the receiver's browser (files up to 64 MB) and looked up via `/api/devices/scan`.
+- Env vars: `VIRUSTOTAL_API_KEY`, `VIRUSTOTAL_BLOCK_AT` (default 3 engines).
+- Test: with a key set, send the EICAR test file: the receiver sees the "scanner flagged this file" warning.
+- Limits: free key is rate limited; unknown hashes are not flagged; encrypted files over 64 MB are not scanned.
+
+## B5. Resumable direct transfers
+- A dropped WebRTC connection now reconnects for up to 120 s with exponential backoff and continues from the last acknowledged offset instead of restarting. UI shows "reconnecting".
+- Env vars: none.
+- Test: start a large direct transfer, toggle Wi-Fi off/on on one device for ~10 s: transfer resumes.
+- Limits: a drop before the first resume handshake fails immediately; if the final ack is lost the sender fails after the window even though the file arrived.
+
+## B6. Storage adapter + optional Cloudflare R2
+- Default stays Firestore (50 MB per file). With all R2 vars set, the browser uploads straight to R2 via presigned PUT and downloads via presigned GET; the server only issues URLs and checks size (`HEAD`).
+- Env vars: `R2_ACCOUNT_ID`, `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY`, `R2_BUCKET`, optional `R2_ENDPOINT`, `R2_REGION` (any S3-compatible store, e.g. Backblaze B2: endpoint `https://s3.us-east-005.backblazeb2.com`, region `us-east-005`, `R2_ACCOUNT_ID` not needed), `R2_MAX_FILE_MB` (default 1024). Needs a free Cloudflare account; keep it unconfigured to stay on Firestore.
+- Bucket setup: CORS allowing your site origin with methods GET, PUT, HEAD and header `Content-Type`; a lifecycle rule deleting objects after 1 day (backstop for orphaned uploads).
+- Test: with R2 configured, send a 200 MB file to an offline device and download it there.
+- Limits: R2 path not exercised against a real bucket in this build (signing is unit-tested only through the server integration test with a fake endpoint).
+
+## C7. Pairing codes
+- Devices > Pair a device: A shows a one-time 6-digit code (valid 5 min, stored hashed), B enters it. Both become trusted for each other.
+- Test: create a code on A, enter on B: both lists show each other as trusted; a code locks after 5 wrong tries and attempts are rate limited.
+- Limits: pairing codes live in server memory (lost on restart, 5 min lifetime anyway).
+
+## C8. Nearby devices
+- Opt-in toggle. Devices behind the same public IP (HMAC-hashed, never stored plain) who also opted in appear in a list; tap Send. Heartbeat every 4 min while on, list updates by SSE (no polling).
+- Test: two devices on the same Wi-Fi turn it on: each lists the other.
+- Limits: VPNs/CGNAT can group strangers or split a household; that's why it is opt-in. Check `TRUST_PROXY_HOPS` on Render.
+
+## C9. Rooms
+- Create a 4-character room, share the code or link `/room/CODE`; members add/download files for 24 h (up to 20 members and 50 files). Owner can close it and files are deleted. Programs/installers are blocked.
+- Test: A creates a room, B joins by code, B adds a file, A downloads it, A closes the room: B's view shows it closed.
+
+## D10. My devices (Google account)
+- Signed-in users link devices to their account (server verifies the Google ID token), see names/online state, rename or revoke (revoke invalidates ID and key).
+- Env vars: `FIREBASE_API_KEY`.
+- Test: sign in on A and B, link both: each appears on the other's list; revoke B from A: B must re-register.
+
+## D11. Server-side opt-in history
+- Off by default. When on: file name, size, direction, time kept 30 days for that device; never contents. Turning it off erases it.
+- Test: switch on, send a file, open Activity on a signed-in other device, switch off, confirm it is empty.
+- Limits: `mtHistory` is readable by anyone with the Firestore API key until the server moves to the Admin SDK (see rules note).
+
+## E12. Hindi and Gujarati
+- Language selector in header and mobile nav (stored in `maketransfer_lang`), English fallback per string. Devices page, header, nav, upload screen and transfer prompts are translated.
+- Limits: the sign-in screen, footer, My Documents, viewers and server error messages are still English-only. Translations are machine-quality and should be reviewed by a native speaker.
+
+## E13. Dark mode
+- System / light / dark switch (stored in `maketransfer_theme`, applied before first paint). The neutral scale is inverted through CSS variables in `src/index.css`, with targeted overrides for tinted surfaces; code/media/image viewers stay dark in both themes.
+- Checked with screenshots of the Devices page at 360 px and 1280 px. Other pages (My Documents, document viewer, share/publish panels) were not individually inspected.
+
+## Firestore rules
+`firestore.rules`: added `mtRooms` and `mtHistory` (open like `mtDevices`/`mtTransfers` because the server uses the client SDK without auth). Only hashes are stored: device keys, pairing codes, room membership ids. Deploy with `npm run deploy:rules`.

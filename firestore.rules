@@ -204,5 +204,15 @@ service cloud.firestore {
     match /mtTransfers/{id} {
       allow read, write: if true;
     }
+    // MakeTransfer rooms (code, member id hashes, file metadata + blobs for 24 h) and opt-in history
+    // (file name, size, time only; never file contents). Written by the server with the client SDK, so they
+    // stay open like the two above. Only hashes are stored, never device keys, room secrets or pairing codes.
+    // TODO: move the server to the Admin SDK and set these to `allow read, write: if false;`.
+    match /mtRooms/{id} {
+      allow read, write: if true;
+    }
+    match /mtHistory/{id} {
+      allow read, write: if true;
+    }
   }
 }
