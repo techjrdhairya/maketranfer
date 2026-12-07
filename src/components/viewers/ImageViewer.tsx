@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import { API_BASE } from '../../lib/apiBase';
 import { ZoomIn, ZoomOut, RotateCw, Download, ExternalLink, Maximize2 } from 'lucide-react';
 
+import { DownloadLink } from './DownloadLink';
 interface ImageViewerProps {
   slug: string;
   filename: string;
@@ -82,13 +83,10 @@ export const ImageViewer: React.FC<ImageViewerProps> = ({ slug, filename, access
             <Maximize2 className="w-3.5 h-3.5" />
           </button>
 
-          <a
-            href={downloadUrl}
-            className="flex items-center space-x-1.5 px-3 py-1.5 text-xs font-semibold text-white bg-emerald-600 hover:bg-emerald-500 rounded-lg transition-colors shadow-sm"
-          >
+          <DownloadLink slug={slug} href={downloadUrl} className="flex items-center space-x-1.5 px-3 py-1.5 text-xs font-semibold text-white bg-emerald-600 hover:bg-emerald-500 rounded-lg transition-colors shadow-sm">
             <Download className="w-3.5 h-3.5" />
             <span>Download</span>
-          </a>
+          </DownloadLink>
         </div>
       </div>
 

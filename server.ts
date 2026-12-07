@@ -716,9 +716,17 @@ async function startServer() {
       return res.status(410).send('Document link has expired');
     }
 
+    // Anything the viewer can show can be saved, so a reached download limit also stops viewing.
+    if (storage.checkIsDownloadLimitReached(doc)) {
+      return res.status(410).send('Download limit reached for this file');
+    }
+
     if (doc.hasPassword && !checkAccess(doc, req)) {
       return res.status(401).send('Password required to view document');
     }
+
+    // Limited documents must not be kept by browser or proxy caches past the limit.
+    const rawCache = doc.maxDownloads && doc.maxDownloads > 0 ? 'private, no-store' : 'public, max-age=3600';
 
     // Folder sub-file resolution
     if (doc.isFolder && doc.items) {
@@ -738,7 +746,7 @@ async function startServer() {
 
       res.setHeader('Content-Type', item.mimeType || 'application/octet-stream');
       res.setHeader('Content-Disposition', `inline; filename="${encodeURIComponent(item.name)}"`);
-      res.setHeader('Cache-Control', 'public, max-age=3600');
+      res.setHeader('Cache-Control', rawCache);
 
       const stream = fs.createReadStream(itemPath);
       return stream.pipe(res);
@@ -754,7 +762,7 @@ async function startServer() {
     // Set correct headers for in-browser rendering
     res.setHeader('Content-Type', doc.mimeType);
     res.setHeader('Content-Disposition', `inline; filename="${encodeURIComponent(doc.originalFilename)}"`);
-    res.setHeader('Cache-Control', 'public, max-age=3600');
+    res.setHeader('Cache-Control', rawCache);
 
     const stream = fs.createReadStream(filePath);
     stream.pipe(res);

@@ -4,6 +4,7 @@ import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import { Copy, Check, Download, FileText, Loader2 } from 'lucide-react';
 
+import { DownloadLink } from './DownloadLink';
 interface MarkdownViewerProps {
   slug: string;
   filename: string;
@@ -97,13 +98,10 @@ export const MarkdownViewer: React.FC<MarkdownViewerProps> = ({ slug, filename, 
             <span>{copied ? 'Copied' : 'Copy'}</span>
           </button>
 
-          <a
-            href={downloadUrl}
-            className="flex items-center space-x-1.5 px-3 py-1 text-xs font-semibold text-white bg-emerald-600 hover:bg-emerald-500 rounded-lg transition-colors shadow-xs"
-          >
+          <DownloadLink slug={slug} href={downloadUrl} className="flex items-center space-x-1.5 px-3 py-1 text-xs font-semibold text-white bg-emerald-600 hover:bg-emerald-500 rounded-lg transition-colors shadow-xs">
             <Download className="w-3.5 h-3.5" />
             <span>Download</span>
-          </a>
+          </DownloadLink>
         </div>
       </div>
 

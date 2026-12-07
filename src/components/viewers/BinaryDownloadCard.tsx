@@ -4,6 +4,7 @@ import { Download, FileArchive, ShieldCheck, HardDrive, Calendar, Eye } from 'lu
 import { DocumentMetadata } from '../../types';
 import { formatBytes, formatDate, getFileCategoryColor } from '../../lib/format';
 
+import { DownloadLink } from './DownloadLink';
 interface BinaryDownloadCardProps {
   document: DocumentMetadata;
   accessToken?: string | null;
@@ -59,13 +60,10 @@ export const BinaryDownloadCard: React.FC<BinaryDownloadCardProps> = ({ document
       </div>
 
       {/* Direct Download Button */}
-      <a
-        href={downloadUrl}
-        className="w-full sm:w-auto inline-flex items-center justify-center space-x-2 px-8 py-3.5 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl font-semibold shadow-md hover:shadow-lg transition-all text-sm"
-      >
+      <DownloadLink slug={document.slug} href={downloadUrl} className="w-full sm:w-auto inline-flex items-center justify-center space-x-2 px-8 py-3.5 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl font-semibold shadow-md hover:shadow-lg transition-all text-sm">
         <Download className="w-4 h-4" />
         <span>Download File ({formatBytes(document.size)})</span>
-      </a>
+      </DownloadLink>
 
       {document.scanStatus === 'clean' && (
         <div className="flex items-center space-x-1.5 text-xs text-emerald-600 mt-5 font-medium">

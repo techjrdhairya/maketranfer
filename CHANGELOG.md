@@ -78,5 +78,12 @@ No new npm dependencies.
 - System / light / dark switch (stored in `maketransfer_theme`, applied before first paint). The neutral scale is inverted through CSS variables in `src/index.css`, with targeted overrides for tinted surfaces; code/media/image viewers stay dark in both themes.
 - Checked with screenshots of the Devices page at 360 px and 1280 px. Other pages (My Documents, document viewer, share/publish panels) were not individually inspected.
 
+## Fix: download limit now covers the viewers
+- `/api/files/<slug>/raw` (used by every viewer) now returns 410 once the download limit is reached, and limited documents are sent with `Cache-Control: private, no-store`. Before, the PDF toolbar, image right-click save and the media player could still save the file after the limit.
+- A document that has reached its limit opens the "Download limit reached" notice instead of the viewer.
+- All download buttons (`src/components/viewers/DownloadLink.tsx`) check the limit first: on the last allowed download the file still downloads, and the button changes to a disabled "Download limit reached" on the same page, with no redirect to a plain error page.
+- Env vars: none. Test: publish with "max downloads = 1", download once (button flips), reload the link (notice), try `/raw` directly (410).
+- Limits: nothing can stop someone saving a file they were allowed to view, so viewing ends with the limit. The "N downloads" counter on the open page refreshes on reload.
+
 ## Firestore rules
 `firestore.rules`: added `mtRooms` and `mtHistory` (open like `mtDevices`/`mtTransfers` because the server uses the client SDK without auth). Only hashes are stored: device keys, pairing codes, room membership ids. Deploy with `npm run deploy:rules`.

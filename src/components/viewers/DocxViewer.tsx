@@ -3,6 +3,7 @@ import { API_BASE } from '../../lib/apiBase';
 import mammoth from 'mammoth';
 import { Download, FileText, Loader2, AlertCircle } from 'lucide-react';
 
+import { DownloadLink } from './DownloadLink';
 interface DocxViewerProps {
   slug: string;
   filename: string;
@@ -64,13 +65,10 @@ export const DocxViewer: React.FC<DocxViewerProps> = ({ slug, filename, accessTo
           <span className="text-xs font-medium text-stone-700 truncate max-w-xs md:max-w-md font-mono">{filename}</span>
         </div>
 
-        <a
-          href={downloadUrl}
-          className="flex items-center space-x-1.5 px-3 py-1 text-xs font-semibold text-white bg-blue-600 hover:bg-blue-500 rounded-lg transition-colors shadow-xs"
-        >
+        <DownloadLink slug={slug} href={downloadUrl} className="flex items-center space-x-1.5 px-3 py-1 text-xs font-semibold text-white bg-blue-600 hover:bg-blue-500 rounded-lg transition-colors shadow-xs">
           <Download className="w-3.5 h-3.5" />
           <span>Download Word Document</span>
-        </a>
+        </DownloadLink>
       </div>
 
       {/* Body */}
@@ -89,13 +87,10 @@ export const DocxViewer: React.FC<DocxViewerProps> = ({ slug, filename, accessTo
               <p className="font-semibold text-stone-800">Preview Unavailable</p>
               <p className="text-xs text-stone-500 mt-1">{error}</p>
             </div>
-            <a
-              href={downloadUrl}
-              className="inline-flex items-center space-x-2 px-4 py-2 bg-blue-600 hover:bg-blue-500 text-white rounded-lg text-xs font-medium shadow-xs"
-            >
+            <DownloadLink slug={slug} href={downloadUrl} className="inline-flex items-center space-x-2 px-4 py-2 bg-blue-600 hover:bg-blue-500 text-white rounded-lg text-xs font-medium shadow-xs">
               <Download className="w-4 h-4" />
               <span>Download File ({filename})</span>
-            </a>
+            </DownloadLink>
           </div>
         ) : (
           <div className="bg-white shadow-sm border border-stone-200/80 rounded-lg p-8 md:p-12 max-w-3xl w-full">

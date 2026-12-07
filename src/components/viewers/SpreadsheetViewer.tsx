@@ -3,6 +3,7 @@ import { API_BASE } from '../../lib/apiBase';
 import * as XLSX from 'xlsx';
 import { Download, Table, Search, Loader2, AlertCircle } from 'lucide-react';
 
+import { DownloadLink } from './DownloadLink';
 interface SpreadsheetViewerProps {
   slug: string;
   filename: string;
@@ -105,13 +106,10 @@ export const SpreadsheetViewer: React.FC<SpreadsheetViewerProps> = ({ slug, file
             />
           </div>
 
-          <a
-            href={downloadUrl}
-            className="flex items-center space-x-1.5 px-3 py-1 text-xs font-semibold text-white bg-emerald-600 hover:bg-emerald-500 rounded-lg transition-colors shadow-xs"
-          >
+          <DownloadLink slug={slug} href={downloadUrl} className="flex items-center space-x-1.5 px-3 py-1 text-xs font-semibold text-white bg-emerald-600 hover:bg-emerald-500 rounded-lg transition-colors shadow-xs">
             <Download className="w-3.5 h-3.5" />
             <span>Download Excel</span>
-          </a>
+          </DownloadLink>
         </div>
       </div>
 
@@ -148,13 +146,10 @@ export const SpreadsheetViewer: React.FC<SpreadsheetViewerProps> = ({ slug, file
           <div className="p-8 text-center text-stone-600 space-y-3">
             <AlertCircle className="w-8 h-8 mx-auto text-amber-500" />
             <p>{error}</p>
-            <a
-              href={downloadUrl}
-              className="inline-flex items-center space-x-1.5 px-4 py-2 bg-emerald-600 text-white rounded-lg text-xs font-semibold"
-            >
+            <DownloadLink slug={slug} href={downloadUrl} className="inline-flex items-center space-x-1.5 px-4 py-2 bg-emerald-600 text-white rounded-lg text-xs font-semibold">
               <Download className="w-3.5 h-3.5" />
               <span>Download File</span>
-            </a>
+            </DownloadLink>
           </div>
         ) : data.length === 0 ? (
           <div className="p-12 text-center text-stone-400">Sheet is empty.</div>

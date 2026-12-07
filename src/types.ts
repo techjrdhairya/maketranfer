@@ -12,6 +12,7 @@ export interface FolderItemMetadata {
 }
 
 export interface DocumentMetadata {
+  isLimitReached?: boolean;
   id: string;
   slug: string;
   originalFilename: string;

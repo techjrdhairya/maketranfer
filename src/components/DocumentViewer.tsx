@@ -32,6 +32,7 @@ import { PasswordPrompt } from './PasswordPrompt';
 import { ExpiredNotice } from './ExpiredNotice';
 import { Logo } from './Logo';
 
+import { DownloadLink } from './viewers/DownloadLink';
 interface DocumentViewerProps {
   slug: string;
   onGoHome: () => void;
@@ -43,6 +44,7 @@ export const DocumentViewer: React.FC<DocumentViewerProps> = ({ slug, onGoHome }
   const [error, setError] = useState<string | null>(null);
   const [requiresPassword, setRequiresPassword] = useState(false);
   const [isExpired, setIsExpired] = useState(false);
+  const [isLimitReached, setIsLimitReached] = useState(false);
   const [accessToken, setAccessToken] = useState<string | null>(() => getAccessToken(slug));
   const [copiedLink, setCopiedLink] = useState(false);
   const [retryCount, setRetryCount] = useState(0);
@@ -74,6 +76,7 @@ export const DocumentViewer: React.FC<DocumentViewerProps> = ({ slug, onGoHome }
         if (res.isExpired) {
           setIsExpired(true);
         }
+        setIsLimitReached(Boolean(res.document?.isLimitReached));
         if (res.document) {
           setDoc(res.document);
         }
@@ -116,6 +119,11 @@ export const DocumentViewer: React.FC<DocumentViewerProps> = ({ slug, onGoHome }
 
   if (isExpired) {
     return <ExpiredNotice reason="expired" onGoHome={onGoHome} />;
+  }
+
+  // Viewing stops with downloading: anything shown can be saved.
+  if (isLimitReached) {
+    return <ExpiredNotice reason="download_limit" onGoHome={onGoHome} />;
   }
 
   if (error) {
@@ -204,13 +212,10 @@ export const DocumentViewer: React.FC<DocumentViewerProps> = ({ slug, onGoHome }
             <span>{copiedLink ? 'Link Copied' : 'Share Link'}</span>
           </button>
 
-          <a
-            href={downloadUrl}
-            className="flex items-center space-x-1.5 px-4 py-1.5 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl text-xs font-semibold transition-all shadow-xs"
-          >
+          <DownloadLink slug={doc.slug} href={downloadUrl} className="flex items-center space-x-1.5 px-4 py-1.5 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl text-xs font-semibold transition-all shadow-xs">
             <Download className="w-3.5 h-3.5" />
             <span>Download ({formatBytes(doc.size)})</span>
-          </a>
+          </DownloadLink>
         </div>
       </div>
 

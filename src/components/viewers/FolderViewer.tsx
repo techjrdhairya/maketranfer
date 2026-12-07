@@ -33,6 +33,7 @@ import { SpreadsheetViewer } from './SpreadsheetViewer';
 import { MediaViewer } from './MediaViewer';
 import { BinaryDownloadCard } from './BinaryDownloadCard';
 
+import { DownloadLink } from './DownloadLink';
 interface FolderViewerProps {
   document: DocumentMetadata;
   accessToken?: string | null;
@@ -261,13 +262,10 @@ export const FolderViewer: React.FC<FolderViewerProps> = ({ document, accessToke
 
         {/* Global Action: Download Entire Folder ZIP */}
         <div className="flex items-center space-x-2">
-          <a
-            href={zipDownloadUrl}
-            className="flex items-center space-x-1.5 px-3.5 py-1.5 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl text-xs font-semibold shadow-xs transition-all"
-          >
+          <DownloadLink slug={document.slug} href={zipDownloadUrl} className="flex items-center space-x-1.5 px-3.5 py-1.5 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl text-xs font-semibold shadow-xs transition-all">
             <Download className="w-3.5 h-3.5" />
             <span>Download All (.zip)</span>
-          </a>
+          </DownloadLink>
         </div>
       </div>
 
@@ -423,13 +421,10 @@ export const FolderViewer: React.FC<FolderViewerProps> = ({ document, accessToke
                     <ExternalLink className="w-3.5 h-3.5" />
                   </a>
 
-                  <a
-                    href={singleFileDownloadUrl}
-                    className="flex items-center space-x-1.5 px-3 py-1 bg-white hover:bg-stone-50 text-stone-800 border border-stone-300/80 rounded-lg font-medium shadow-2xs transition-colors"
-                  >
+                  <DownloadLink slug={document.slug} href={singleFileDownloadUrl} className="flex items-center space-x-1.5 px-3 py-1 bg-white hover:bg-stone-50 text-stone-800 border border-stone-300/80 rounded-lg font-medium shadow-2xs transition-colors">
                     <Download className="w-3.5 h-3.5" />
                     <span>Download File ({formatBytes(selectedItem.size)})</span>
-                  </a>
+                  </DownloadLink>
                 </div>
               </div>
 
@@ -502,13 +497,10 @@ export const FolderViewer: React.FC<FolderViewerProps> = ({ document, accessToke
                       <h3 className="font-bold text-stone-900">{selectedItem.name}</h3>
                       <p className="text-xs text-stone-500 font-mono">{formatBytes(selectedItem.size)} • .{selectedItem.extension}</p>
                     </div>
-                    <a
-                      href={singleFileDownloadUrl}
-                      className="inline-flex items-center space-x-2 px-4 py-2 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl text-xs font-semibold shadow-xs transition-colors"
-                    >
+                    <DownloadLink slug={document.slug} href={singleFileDownloadUrl} className="inline-flex items-center space-x-2 px-4 py-2 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl text-xs font-semibold shadow-xs transition-colors">
                       <Download className="w-3.5 h-3.5" />
                       <span>Download File</span>
-                    </a>
+                    </DownloadLink>
                   </div>
                 )}
               </div>
