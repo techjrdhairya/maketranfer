@@ -85,5 +85,30 @@ No new npm dependencies.
 - Env vars: none. Test: publish with "max downloads = 1", download once (button flips), reload the link (notice), try `/raw` directly (410).
 - Limits: nothing can stop someone saving a file they were allowed to view, so viewing ends with the limit. The "N downloads" counter on the open page refreshes on reload.
 
+## Fix: paired devices, offline sends and error display
+- **Trusted / paired devices are accepted automatically.** Pairing (or "Always accept") already made two devices trusted, but a direct send still asked the receiver to accept. Now a request from a trusted device starts at once. It still asks when the sender's name looks like another known device, or for one very large file (browsers only allow "save as" after a tap).
+- **Sending to an offline device no longer fails when big-file storage (R2/B2) is misconfigured.** If the upload to storage fails for a technical reason (blocked by CORS, bad signature, storage down), files up to 50 MB are sent through the normal server upload instead, still encrypted, with a note "Sent through the server: big-file storage is unavailable." Receiver rule refusals, size limits and cancels still stop the send. Larger files still fail with a clear message until the storage is fixed.
+- **Clearer failed-send card** (icon, title, file, reason) and a plain message for network errors; translated to Hindi and Gujarati.
+- B2 reminder: the bucket needs an **S3 CORS rule** (not only the web page's "share with origin" option), see the B2 setup steps.
+- **Offline sends always reach the inbox.** Files sent to an offline device wait there for 24 hours. A sender the receiver does not trust arrives as "Waiting" and the receiver chooses Accept or Decline when they come online. A paired / trusted sender arrives already accepted, with a Download button.
+- Env vars: none. Test: pair A and B, send A to B while both are online (no accept prompt), close B, send again (arrives in B's inbox).
+
 ## Firestore rules
 `firestore.rules`: added `mtRooms` and `mtHistory` (open like `mtDevices`/`mtTransfers` because the server uses the client SDK without auth). Only hashes are stored: device keys, pairing codes, room membership ids. Deploy with `npm run deploy:rules`.
+
+## Mobile layout and real notifications
+
+**Mobile layout**
+- Fixed the page growing wider than the phone when a file name was very long (grids now `grid-cols-1` with `min-w-0`).
+- On phones the Devices page is split into four tabs (Send, Inbox, Connect, Settings) with a sticky tab bar and an inbox badge. Page height at 360 px went from ~3800 px to 800-1500 px. Desktop is unchanged.
+- The device card is smaller on phones and the QR code sits behind a "QR code" button.
+
+**Notifications (Web Push)**
+- New: a notice reaches a receiver even when MakeTransfer is closed ("<name> sent you a file", tap opens the Inbox). No file names are put in the notice.
+- Off until you set `VAPID_PUBLIC_KEY`, `VAPID_PRIVATE_KEY`, `VAPID_SUBJECT` on Render (make keys with `npx web-push generate-vapid-keys`). The toggle "Notify me when the app is closed" shows in Privacy and safety only when configured.
+- Files: `server/push.ts`, `server/deviceExtras.ts` (`POST /api/devices/push/subscribe`, `/unsubscribe`, rate-limited and validated), `server/devices.ts` (sends only when the receiver has no open connection; max 20/hour per receiver), `public/sw.js` (`push` handler, click opens `/devices?tab=inbox`), `src/lib/alerts.ts`, `DevicesPage.tsx`, i18n en/hi/gu.
+- Subscriptions are stored encrypted (AES-256-GCM from `SESSION_SECRET`), max 5 per device, never logged or returned. Dead ones (404/410) are removed. Set a fixed `SESSION_SECRET`, or saved subscriptions become unreadable after a restart and the app re-subscribes on next open.
+- New dependency: `web-push` (correct VAPID signing and aes128gcm encryption; not worth hand-rolling).
+- Firestore: no rule or index change.
+- Two-device test: device B turns the toggle on, then closes the app. Device A sends B a file. B's phone shows the notice; tapping it opens the Inbox.
+- Limits: iPhone needs the app added to the Home Screen (iOS 16.4+). Browsers that block notifications cannot receive them. Test `tests/push.test.ts`.

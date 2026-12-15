@@ -77,3 +77,44 @@ export function alertIncoming(title: string, body: string, tag: string) {
   if (prefs.vibrate && typeof navigator.vibrate === 'function') navigator.vibrate([120, 60, 120]);
   if (prefs.notify && notificationState() === 'granted' && document.visibilityState === 'hidden') void showNotification(title, body, tag);
 }
+
+// ---------- Web Push (works when the app is closed) ----------
+const PUSH_KEY = 'mt.push';
+export const pushSupported = () =>
+  typeof window !== 'undefined' && 'serviceWorker' in navigator && 'PushManager' in window && 'Notification' in window;
+export const pushWanted = () => { try { return localStorage.getItem(PUSH_KEY) === '1'; } catch { return false; } };
+const setPushWanted = (v: boolean) => { try { localStorage.setItem(PUSH_KEY, v ? '1' : '0'); } catch { /* ignore */ } };
+
+function keyBytes(b64url: string): Uint8Array {
+  const pad = '='.repeat((4 - (b64url.length % 4)) % 4);
+  const raw = atob((b64url + pad).replace(/-/g, '+').replace(/_/g, '/'));
+  return Uint8Array.from(raw, (c) => c.charCodeAt(0));
+}
+
+// Subscribe this browser. `send` hands the subscription to the server. Returns true when push is on.
+export async function enablePush(vapidKey: string, send: (sub: unknown) => Promise<unknown>): Promise<boolean> {
+  if (!pushSupported()) return false;
+  if (Notification.permission === 'default') await Notification.requestPermission();
+  if (Notification.permission !== 'granted') return false;
+  const reg = await navigator.serviceWorker.ready;
+  let sub = await reg.pushManager.getSubscription();
+  if (!sub) sub = await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: keyBytes(vapidKey) as BufferSource });
+  await send(sub.toJSON());
+  setPushWanted(true);
+  return true;
+}
+
+export async function disablePush(send: (endpoint: string) => Promise<unknown>): Promise<void> {
+  setPushWanted(false);
+  try {
+    const reg = await navigator.serviceWorker.ready;
+    const sub = await reg.pushManager.getSubscription();
+    if (sub) { await send(sub.endpoint).catch(() => {}); await sub.unsubscribe(); }
+  } catch { /* ignore */ }
+}
+
+// On app start: keep the server's copy fresh (subscriptions can change or the server may have restarted).
+export async function refreshPush(vapidKey: string, send: (sub: unknown) => Promise<unknown>): Promise<void> {
+  if (!pushWanted() || !pushSupported() || Notification.permission !== 'granted') return;
+  try { await enablePush(vapidKey, send); } catch { /* try again next time */ }
+}

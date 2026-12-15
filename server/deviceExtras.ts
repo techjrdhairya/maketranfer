@@ -9,6 +9,7 @@ import { HistoryEntry, addHistory, clearHistory, getHistory } from './history.js
 import { mirrorDelete, mirrorLoad, mirrorSet } from './mirror.js';
 import { categoryOf } from './rules.js';
 import { stripBadChars } from './text.js';
+import { MAX_SUBS_PER_DEVICE, pushPublicKey, seal, open as openSub, validSubscription } from './push.js';
 
 const ROOM_ALPHABET = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789';
 const ROOM_TTL_MS = 24 * 60 * 60 * 1000;
@@ -30,6 +31,31 @@ export function registerExtraRoutes(app: Express, core: DeviceCore) {
       saveDevice(x);
     }
   };
+
+  // =====================================================================================================
+  // Web Push subscriptions (stored encrypted on the device record; never returned by any endpoint)
+  app.post('/api/devices/push/subscribe', (req, res) => {
+    if (!pushPublicKey()) return fail(res, 404, 'Notifications are not set up on this server.', 'PUSH_OFF');
+    const dev = authDevice(req.body);
+    if (!dev) return fail(res, 401, 'Unknown device. Please reconnect.', 'BAD_DEVICE');
+    if (!rateLimit(`pushsub:${dev.id}`, 20, 60 * MIN) || !rateLimit(`pushsubip:${core.clientIp(req)}`, 60, 60 * MIN)) return fail(res, 429, 'Too many requests. Try again later.');
+    const sub = validSubscription(req.body?.subscription);
+    if (!sub) return fail(res, 400, 'Invalid subscription.', 'BAD_SUB');
+    const others = (dev.push || []).filter((s) => openSub(s)?.endpoint !== sub.endpoint);
+    dev.push = [...others, seal(sub)].slice(-MAX_SUBS_PER_DEVICE);
+    saveDevice(dev);
+    return res.json({ ok: true });
+  });
+
+  app.post('/api/devices/push/unsubscribe', (req, res) => {
+    const dev = authDevice(req.body);
+    if (!dev) return fail(res, 401, 'Unknown device. Please reconnect.', 'BAD_DEVICE');
+    if (!rateLimit(`pushunsub:${dev.id}`, 30, 60 * MIN)) return fail(res, 429, 'Too many requests. Try again later.');
+    const ep = typeof req.body?.endpoint === 'string' ? req.body.endpoint.slice(0, 600) : '';
+    dev.push = ep ? (dev.push || []).filter((s) => openSub(s)?.endpoint !== ep) : [];
+    saveDevice(dev);
+    return res.json({ ok: true });
+  });
 
   // =====================================================================================================
   // C7. Pairing codes

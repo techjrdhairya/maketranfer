@@ -23,8 +23,9 @@ export const DEFAULT_RULES: ReceiveRules = { images: true, documents: true, arch
 export interface ServerConfig {
   r2: boolean;
   maxServerFileBytes: number;
+  push: string | null; // VAPID public key when Web Push is set up on the server
 }
-export const DEFAULT_CONFIG: ServerConfig = { r2: false, maxServerFileBytes: 50 * 1024 * 1024 };
+export const DEFAULT_CONFIG: ServerConfig = { r2: false, maxServerFileBytes: 50 * 1024 * 1024, push: null };
 
 export interface DeviceSettings {
   allowAnyone: boolean;
@@ -225,6 +226,7 @@ export const toSettings = (d: any): DeviceSettings => ({
 export const toConfig = (c: any): ServerConfig => ({
   r2: !!c?.r2,
   maxServerFileBytes: Number(c?.maxServerFileBytes) > 0 ? Number(c.maxServerFileBytes) : DEFAULT_CONFIG.maxServerFileBytes,
+  push: typeof c?.push === 'string' && c.push ? c.push : null,
 });
 
 export async function createSession(identity: DeviceIdentity): Promise<string> {
@@ -307,6 +309,10 @@ export function putToUrl(url: string, blob: Blob, onProgress?: (pct: number) => 
 export async function scanHash(identity: DeviceIdentity, tid: string, sha256: string): Promise<{ enabled: boolean; verdict?: string; block?: boolean }> {
   return post('/api/devices/scan', { ...auth(identity), tid, sha256 }, 20000);
 }
+
+// ---------- background notifications (Web Push) ----------
+export const pushSubscribeApi = (id: DeviceIdentity, subscription: unknown) => post('/api/devices/push/subscribe', { ...auth(id), subscription });
+export const pushUnsubscribeApi = (id: DeviceIdentity, endpoint?: string) => post('/api/devices/push/unsubscribe', { ...auth(id), endpoint });
 
 // ---------- pairing ----------
 export const createPairCode = (id: DeviceIdentity): Promise<{ code: string; expiresAt: number }> => post('/api/devices/pair/create', auth(id));

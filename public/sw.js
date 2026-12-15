@@ -40,17 +40,39 @@ async function handleShare(request) {
   }
 }
 
+// Web Push: show a short notice (text comes from the server and never has file names).
+self.addEventListener('push', (event) => {
+  let data = {};
+  try { data = event.data ? event.data.json() : {}; } catch (e) { /* ignore */ }
+  const title = String(data.title || 'MakeTransfer').slice(0, 80);
+  event.waitUntil(
+    (async () => {
+      // If the app is open and visible the in-page alert already handles it.
+      const windows = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
+      if (windows.some((w) => w.visibilityState === 'visible')) return;
+      await self.registration.showNotification(title, {
+        body: String(data.body || '').slice(0, 140),
+        tag: String(data.tag || 'mt-inbox'),
+        icon: '/icon-192.png',
+        badge: '/icon-192.png',
+        data: { url: typeof data.url === 'string' && data.url.startsWith('/') ? data.url : '/devices?tab=inbox' },
+      });
+    })()
+  );
+});
+
 self.addEventListener('notificationclick', (event) => {
   event.notification.close();
+  const target = (event.notification.data && event.notification.data.url) || '/devices?tab=inbox';
   event.waitUntil(
     (async () => {
       const windows = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
       const open = windows.find((w) => 'focus' in w);
       if (open) {
         await open.focus();
-        if ('navigate' in open) await open.navigate('/devices').catch(() => {});
+        if ('navigate' in open) await open.navigate(target).catch(() => {});
       } else {
-        await self.clients.openWindow('/devices');
+        await self.clients.openWindow(target);
       }
     })()
   );

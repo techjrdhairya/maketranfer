@@ -22,6 +22,7 @@ import {
   Loader2,
   Lock,
   Pencil,
+  QrCode,
   RefreshCw,
   Send,
   ShieldCheck,
@@ -43,7 +44,8 @@ import { formatBytes, formatDate, formatTimeRemaining } from '../lib/format';
 import { RecentDevice, forgetDevice, getRecentDevices, rememberDevice, toggleFavorite } from '../lib/recents';
 import { zipEntries } from '../lib/zip';
 import { ActivityItem, clearActivity, getActivity } from '../lib/activity';
-import { enableNotifications, getAlertPrefs, notificationState, setAlertPrefs } from '../lib/alerts';
+import { disablePush, enableNotifications, enablePush, getAlertPrefs, notificationState, pushSupported, pushWanted, setAlertPrefs } from '../lib/alerts';
+import { pushSubscribeApi, pushUnsubscribeApi } from '../lib/devices';
 
 const SHARE_CACHE = 'mt-share-v1'; // filled by the service worker when files are shared to the installed app
 
@@ -155,6 +157,28 @@ export const DevicesPage: React.FC<DevicesPageProps> = ({ onBack }) => {
   const [noteText, setNoteText] = useState('');
   const [alertPrefs, setAlertPrefsState] = useState(getAlertPrefs);
   const [notifState, setNotifState] = useState(notificationState);
+  const [pushOn, setPushOn] = useState(() => pushWanted() && notificationState() === 'granted');
+  const togglePush = async (on: boolean) => {
+    const id = dev.identity; const key = dev.config.push;
+    if (!id || !key) return;
+    try {
+      if (on) {
+        const ok = await enablePush(key, (sub) => pushSubscribeApi(id, sub));
+        setPushOn(ok); setNotifState(notificationState());
+        if (!ok) showToast('err', t('dev.pushDenied'));
+      } else { await disablePush((ep) => pushUnsubscribeApi(id, ep)); setPushOn(false); }
+    } catch (e: any) { showToast('err', e?.message || t('common.error')); }
+  };
+  // On phones the page is split into tabs so it is not one very long scroll; on desktop everything shows.
+  type MobileTab = 'send' | 'inbox' | 'connect' | 'settings';
+  const [tab, setTab] = useState<MobileTab>(() => {
+    const q = new URLSearchParams(window.location.search);
+    const want = q.get('tab');
+    if (want === 'inbox' || want === 'connect' || want === 'settings' || want === 'send') return want;
+    return q.get('room') ? 'connect' : 'send';
+  });
+  const vis = (name: MobileTab) => (tab === name ? '' : 'hidden lg:block');
+  const [qrOpen, setQrOpen] = useState(false);
 
   const runLookup = useCallback(
     async (id: string) => {
@@ -357,7 +381,7 @@ export const DevicesPage: React.FC<DevicesPageProps> = ({ onBack }) => {
   const hasWork = dev.sends.length > 0;
 
   return (
-    <div className="max-w-6xl mx-auto w-full px-4 sm:px-6 py-8 space-y-6">
+    <div className="max-w-6xl mx-auto w-full px-4 sm:px-6 py-5 sm:py-8 space-y-4 sm:space-y-6">
       {/* Title */}
       <div>
         <button type="button" onClick={onBack} className="inline-flex items-center space-x-1.5 text-xs font-semibold text-stone-500 hover:text-stone-800 mb-2 cursor-pointer">
@@ -365,7 +389,7 @@ export const DevicesPage: React.FC<DevicesPageProps> = ({ onBack }) => {
           <span>{t('dev.back')}</span>
         </button>
         <h1 className="text-2xl sm:text-3xl font-black tracking-tight text-stone-900">{t('dev.title')}</h1>
-        <p className="text-sm text-stone-500 mt-1">{t('dev.subtitle')}</p>
+        <p className="hidden sm:block text-sm text-stone-500 mt-1">{t('dev.subtitle')}</p>
       </div>
 
       {!identity && connection === 'offline' && (
@@ -377,9 +401,35 @@ export const DevicesPage: React.FC<DevicesPageProps> = ({ onBack }) => {
         </div>
       )}
 
-      <div className="grid lg:grid-cols-5 gap-6">
+      {/* Phone tabs */}
+      <nav aria-label={t('dev.title')} className="lg:hidden sticky top-[57px] sm:top-[65px] z-30 -mx-4 px-4 py-2 bg-slate-50/95 backdrop-blur border-b border-stone-200">
+        <div className="grid grid-cols-4 gap-1 p-1 bg-stone-100 rounded-2xl">
+          {([
+            ['send', 'dev.tabSend', Send],
+            ['inbox', 'dev.tabInbox', Inbox],
+            ['connect', 'dev.tabConnect', Link2],
+            ['settings', 'dev.tabSettings', ShieldCheck],
+          ] as const).map(([id, label, Icon]) => (
+            <button
+              key={id}
+              type="button"
+              onClick={() => { setTab(id); window.scrollTo({ top: 0 }); }}
+              aria-current={tab === id ? 'page' : undefined}
+              className={`relative flex flex-col items-center gap-0.5 py-1.5 rounded-xl text-[11px] font-bold cursor-pointer transition-colors ${tab === id ? 'bg-white text-indigo-700 shadow-sm' : 'text-stone-500'}`}
+            >
+              <Icon className="w-4 h-4" />
+              <span className="truncate max-w-full px-1">{t(label)}</span>
+              {id === 'inbox' && dev.pendingCount > 0 && (
+                <span className="absolute top-0.5 right-1.5 min-w-4 h-4 px-1 rounded-full bg-pink-600 text-white text-[9px] leading-4 text-center">{dev.pendingCount}</span>
+              )}
+            </button>
+          ))}
+        </div>
+      </nav>
+
+      <div className="grid grid-cols-1 lg:grid-cols-5 gap-6">
         {/* This device */}
-        <section className="lg:col-span-2 rounded-3xl bg-gradient-to-br from-indigo-600 via-violet-600 to-pink-600 text-white p-6 shadow-xl shadow-indigo-500/20 space-y-5 self-start">
+        <section className={`min-w-0 lg:col-span-2 rounded-3xl bg-gradient-to-br from-indigo-600 via-violet-600 to-pink-600 text-white p-5 sm:p-6 shadow-xl shadow-indigo-500/20 space-y-4 sm:space-y-5 self-start ${vis('send')}`}>
           <div className="flex items-center justify-between">
             <span className="text-[11px] font-bold uppercase tracking-widest text-white/70">{t('dev.thisDevice')}</span>
             <span className={`inline-flex items-center space-x-1.5 px-2.5 py-1 rounded-full text-[11px] font-bold border ${connectionMeta.cls}`}>
@@ -392,7 +442,7 @@ export const DevicesPage: React.FC<DevicesPageProps> = ({ onBack }) => {
             <>
               <div>
                 <p className="text-[11px] text-white/70 mb-1">{t('dev.yourId')}</p>
-                <p className="text-4xl sm:text-5xl font-black font-mono tracking-wider select-all">{identity.deviceId}</p>
+                <p className="text-3xl sm:text-5xl font-black font-mono tracking-wider select-all">{identity.deviceId}</p>
               </div>
 
               <div className="flex flex-wrap gap-2">
@@ -404,9 +454,13 @@ export const DevicesPage: React.FC<DevicesPageProps> = ({ onBack }) => {
                   {copied === 'link' ? <Check className="w-3.5 h-3.5" /> : <Link2 className="w-3.5 h-3.5" />}
                   <span>{copied === 'link' ? t('common.copied') : t('dev.copyLink')}</span>
                 </button>
+                <button type="button" onClick={() => setQrOpen((v) => !v)} aria-expanded={qrOpen} className="sm:hidden inline-flex items-center space-x-1.5 px-3 py-2 bg-white/15 hover:bg-white/25 border border-white/25 rounded-xl text-xs font-bold cursor-pointer">
+                  <QrCode className="w-3.5 h-3.5" />
+                  <span>{qrOpen ? t('dev.hideQr') : t('dev.showQr')}</span>
+                </button>
               </div>
 
-              <div className="flex items-center gap-4">
+              <div className={`${qrOpen ? 'flex' : 'hidden'} sm:flex items-center gap-4`}>
                 {qr && <img src={qr} alt={t('dev.qrAlt')} className="w-24 h-24 rounded-xl bg-white p-1.5 shrink-0" />}
                 <p className="text-[11px] text-white/75 leading-relaxed">
                   {t('dev.qrHint')}
@@ -455,7 +509,7 @@ export const DevicesPage: React.FC<DevicesPageProps> = ({ onBack }) => {
         </section>
 
         {/* Send */}
-        <section className="lg:col-span-3 bg-white border border-stone-200 rounded-3xl p-6 space-y-5">
+        <section className={`min-w-0 lg:col-span-3 bg-white border border-stone-200 rounded-3xl p-6 space-y-5 ${vis('send')}`}>
           <div className="flex items-center space-x-2">
             <span className="w-8 h-8 rounded-lg bg-indigo-50 text-indigo-600 flex items-center justify-center"><Send className="w-4 h-4" /></span>
             <h2 className="text-base font-bold text-stone-900">{t('dev.sendTitle')}</h2>
@@ -627,7 +681,7 @@ export const DevicesPage: React.FC<DevicesPageProps> = ({ onBack }) => {
 
       {/* Received directly */}
       {dev.received.length > 0 && (
-        <section className="bg-white border border-emerald-200 rounded-3xl p-6 space-y-3">
+        <section className={`bg-white border border-emerald-200 rounded-3xl p-6 space-y-3 ${vis('inbox')}`}>
           <div className="flex items-center space-x-2">
             <span className="w-8 h-8 rounded-lg bg-emerald-50 text-emerald-600 flex items-center justify-center"><Zap className="w-4 h-4" /></span>
             <h2 className="text-base font-bold text-stone-900">{t('dev.receivedDirect')}</h2>
@@ -662,7 +716,7 @@ export const DevicesPage: React.FC<DevicesPageProps> = ({ onBack }) => {
       )}
 
       {/* Inbox */}
-      <section className="bg-white border border-stone-200 rounded-3xl p-6 space-y-4">
+      <section className={`bg-white border border-stone-200 rounded-3xl p-6 space-y-4 ${vis('inbox')}`}>
         <div className="flex items-center justify-between">
           <div className="flex items-center space-x-2">
             <span className="w-8 h-8 rounded-lg bg-violet-50 text-violet-600 flex items-center justify-center"><Inbox className="w-4 h-4" /></span>
@@ -714,14 +768,18 @@ export const DevicesPage: React.FC<DevicesPageProps> = ({ onBack }) => {
         )}
       </section>
 
-      <div className="grid lg:grid-cols-2 gap-6 items-start">
-        <NearbyPanel onPick={(id) => { if (files.length > 0) autoSend.current = true; setTarget(id); window.scrollTo({ top: 0, behavior: 'smooth' }); }} onToast={showToast} />
-        <PairPanel onToast={showToast} />
+      <div className={vis('connect')}>
+        <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 sm:gap-6 items-start">
+          <NearbyPanel onPick={(id) => { if (files.length > 0) autoSend.current = true; setTarget(id); setTab('send'); window.scrollTo({ top: 0, behavior: 'smooth' }); }} onToast={showToast} />
+          <PairPanel onToast={showToast} />
+        </div>
       </div>
-      <RoomsPanel initialCode={roomParam} onToast={showToast} />
+      <div className={vis('connect')}>
+        <RoomsPanel initialCode={roomParam} onToast={showToast} />
+      </div>
 
       {/* Activity (local log, or the opt-in 30-day server history) */}
-      <section className="bg-white border border-stone-200 rounded-3xl p-6 space-y-3">
+      <section className={`bg-white border border-stone-200 rounded-3xl p-6 space-y-3 ${vis('inbox')}`}>
         <button type="button" onClick={() => setActivityOpen((o) => !o)} className="w-full flex items-center justify-between gap-3 cursor-pointer text-left">
           <span className="flex items-center space-x-2">
             <span className="w-8 h-8 rounded-lg bg-stone-100 text-stone-600 flex items-center justify-center"><History className="w-4 h-4" /></span>
@@ -771,7 +829,7 @@ export const DevicesPage: React.FC<DevicesPageProps> = ({ onBack }) => {
         ))}
       </section>
 
-      <section className="bg-white border border-stone-200 rounded-3xl p-6 space-y-5">
+      <section className={`bg-white border border-stone-200 rounded-3xl p-6 space-y-5 ${vis('settings')}`}>
         <div className="flex items-center space-x-2">
           <span className="w-8 h-8 rounded-lg bg-stone-100 text-stone-600 flex items-center justify-center"><ShieldCheck className="w-4 h-4" /></span>
           <h2 className="text-base font-bold text-stone-900">{t('dev.privacy')}</h2>
@@ -815,6 +873,12 @@ export const DevicesPage: React.FC<DevicesPageProps> = ({ onBack }) => {
               <button type="button" onClick={async () => setNotifState(await enableNotifications())} className="px-3 py-1.5 bg-indigo-600 hover:bg-indigo-700 text-white rounded-lg text-xs font-bold cursor-pointer">{t('dev.turnOn')}</button>
             )}
           </div>
+          {dev.config.push && pushSupported() && (
+            <label className="flex items-center justify-between gap-4 text-sm text-stone-700 cursor-pointer">
+              <span>{t('dev.push')}<span className="block text-xs text-stone-500">{t('dev.pushHint')}</span></span>
+              <input type="checkbox" checked={pushOn} onChange={(e) => void togglePush(e.target.checked)} className="w-5 h-5 shrink-0 accent-indigo-600 cursor-pointer" />
+            </label>
+          )}
         </div>
 
         <RulesPanel rules={settings.rules} onChange={(patch) => run('rules', () => dev.updateSettings({ rules: patch }))} />
@@ -844,7 +908,9 @@ export const DevicesPage: React.FC<DevicesPageProps> = ({ onBack }) => {
         </div>
       </section>
 
-      <MyDevicesPanel onToast={showToast} />
+      <div className={vis('connect')}>
+        <MyDevicesPanel onToast={showToast} />
+      </div>
 
       {toast && (
         <div role="status" className={`fixed bottom-24 md:bottom-6 left-1/2 -translate-x-1/2 z-[60] max-w-[92vw] px-4 py-3 rounded-xl text-sm font-semibold shadow-xl flex items-center space-x-2 ${toast.type === 'ok' ? 'bg-stone-900 text-white' : 'bg-red-600 text-white'}`}>
@@ -885,6 +951,25 @@ const SendRow: React.FC<{ job: SendJob; onCancel: () => void }> = ({ job, onCanc
     declined: job.error || t('send.declined'),
   };
   const failed = job.status === 'error' || job.status === 'declined';
+  if (failed) {
+    const raw = job.error || '';
+    const msg = /interrupted|network|failed to fetch|timed out|timeout/i.test(raw) ? t('send.netHint') : raw || t('send.failed');
+    return (
+      <div className="px-4 py-3 bg-red-50 border border-red-200 rounded-2xl">
+        <div className="flex items-start gap-3">
+          <span className="w-8 h-8 rounded-xl bg-red-100 text-red-600 flex items-center justify-center shrink-0"><AlertTriangle className="w-4 h-4" /></span>
+          <div className="min-w-0 flex-1">
+            <div className="flex items-center justify-between gap-2">
+              <p className="text-xs font-bold text-red-700">{job.status === 'declined' ? t('send.declinedTitle') : t('send.failedTitle')}</p>
+              <span className="text-[10px] font-bold uppercase tracking-wider text-red-600/80 shrink-0">{job.mode === 'direct' ? t('dev.direct') : t('dev.viaServer')}</span>
+            </div>
+            <p className="text-xs font-semibold text-stone-800 truncate mt-0.5">{job.fileName}{job.toName ? <span className="font-normal text-stone-500"> • {job.toName}</span> : null}</p>
+            <p className="text-[11px] text-red-700 leading-relaxed mt-1 break-words">{msg}</p>
+          </div>
+        </div>
+      </div>
+    );
+  }
   return (
     <div className="px-4 py-3 bg-stone-50 border border-stone-200 rounded-2xl space-y-2">
       <div className="flex items-center justify-between gap-3 text-xs">

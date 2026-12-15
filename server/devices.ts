@@ -20,6 +20,7 @@ import { hasBadChars, skeleton, stripBadChars } from './text.js';
 import { Verdict, lookupHash, sha256File, virusScanEnabled } from './virustotal.js';
 import { HistoryEntry, addHistory, moveHistory } from './history.js';
 import { registerExtraRoutes } from './deviceExtras.js';
+import { pushPublicKey, sendPush } from './push.js';
 
 const ID_ALPHABET = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789'; // no 0/O/1/I/L
 const TRANSFER_TTL_MS = 24 * 60 * 60 * 1000;
@@ -57,6 +58,7 @@ export interface Device {
   revoked?: boolean;
   lastSeen?: number;
   historyOptIn?: boolean;
+  push?: string[]; // encrypted Web Push subscriptions (see push.ts)
 }
 
 export type TransferStatus = 'pending' | 'accepted' | 'downloaded' | 'declined' | 'removed' | 'cancelled';
@@ -239,6 +241,21 @@ function pushEvent(deviceId: string, event: string, data: any): boolean {
   return true;
 }
 
+// Receiver has no open tab: send a Web Push (if they turned it on). No file names in the text.
+function notifyOffline(to: Device, fromName: string, needsAnswer: boolean) {
+  if (!to.push?.length || !pushPublicKey()) return;
+  if (!rateLimit(`pushto:${to.id}`, 20, 60 * 60 * 1000)) return;
+  const subs = to.push;
+  void sendPush(subs, {
+    title: `${fromName} sent you a file`,
+    body: needsAnswer ? 'Open MakeTransfer to accept or decline.' : 'Ready to download.',
+    tag: 'mt-inbox',
+    url: '/devices?tab=inbox',
+  }).then((keep) => {
+    if (keep.length !== subs.length && to.push === subs) { to.push = keep; saveDevice(to); }
+  }).catch(() => {});
+}
+
 // May `from` send to `to`? (blocked list + "only trusted devices" setting)
 function canSend(from: Device, to: Device): boolean {
   if (to.blocked.includes(from.id)) return false;
@@ -345,7 +362,7 @@ const publicTransfer = (t: Transfer) => ({
   scan: t.scan,
 });
 
-const configInfo = () => ({ r2: blobStore.kind === 'r2', maxServerFileBytes: blobStore.maxFileBytes });
+const configInfo = () => ({ r2: blobStore.kind === 'r2', maxServerFileBytes: blobStore.maxFileBytes, push: pushPublicKey() });
 
 // ---------- Firestore mirror (best effort; memory is the source of truth while running) ----------
 const saveDevice = (d: Device) => void mirrorSet(COL_DEVICES, d.id, d);
@@ -467,6 +484,10 @@ export function registerDeviceRoutes(app: Express) {
       status: 'pending',
       ...o,
     };
+    // A sender the receiver already trusts (paired or "always accept") is accepted on arrival; anyone else waits
+    // in the inbox until the receiver accepts or declines.
+    const receiver = devices.get(t.toId);
+    if (t.status === 'pending' && receiver && receiver.trusted.includes(t.fromId)) t.status = 'accepted';
     transfers.set(t.id, t);
     saveTransfer(t);
     return t;
@@ -611,7 +632,7 @@ export function registerDeviceRoutes(app: Express) {
       scan: scan.verdict === 'unknown' ? undefined : scan.verdict,
     });
     addDaily(to.id, from.id, o.size);
-    pushEvent(to.id, 'transfer', publicTransfer(t));
+    if (!pushEvent(to.id, 'transfer', publicTransfer(t))) notifyOffline(to, from.name, t.status === 'pending');
     logHistory(from, { id: `s:${t.id}`, dir: 'sent', name: t.filename, size: t.size, peerId: to.id, peerName: to.name, mode: 'server', enc: !!t.enc });
     return { transfer: t };
   }

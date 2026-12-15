@@ -196,7 +196,7 @@ export const PairPanel: React.FC<{ onToast: Toast }> = ({ onToast }) => {
   return (
     <section className={card}>
       <SectionTitle icon={KeyRound} tint="bg-pink-50 text-pink-600" title={t('pair.title')} hint={t('pair.hint')} />
-      <div className="grid sm:grid-cols-2 gap-4">
+      <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
         <div className="rounded-2xl border border-stone-200 p-4 space-y-3">
           <p className="text-xs font-bold text-stone-700">{t('pair.show')}</p>
           {code ? (

@@ -138,6 +138,9 @@ export const en = {
   'dev.notif': 'Notifications while this tab is in the background',
   'dev.notifBlocked': 'Blocked in browser settings',
   'dev.notifUnsupported': 'Not supported here',
+  'dev.push': 'Notify me when the app is closed',
+  'dev.pushHint': 'Needs a modern browser. On iPhone, add MakeTransfer to your Home Screen first.',
+  'dev.pushDenied': 'Notifications are blocked. Allow them in your browser settings.',
   'dev.turnOn': 'Turn on',
   'dev.trusted': 'Trusted devices',
   'dev.trustedEmpty': 'None yet. Accepting with “Always accept” adds a device here.',
@@ -274,6 +277,15 @@ export const en = {
   'hist.hint': 'Saves file names, sizes and times for 30 days. Never the files. You can turn it off and delete it at any time.',
   'hist.on': 'History is on.',
   'hist.off': 'History is off and was deleted.',
+  'send.failedTitle': "Couldn't send",
+  'send.declinedTitle': 'Declined',
+  'send.netHint': "Couldn't reach the server. Check your internet and try again.",
+  'dev.tabSend': 'Send',
+  'dev.tabInbox': 'Inbox',
+  'dev.tabConnect': 'Connect',
+  'dev.tabSettings': 'Settings',
+  'dev.showQr': 'QR code',
+  'dev.hideQr': 'Hide QR',
 } as const;
 
 export type TKey = keyof typeof en;

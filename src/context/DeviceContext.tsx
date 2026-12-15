@@ -8,6 +8,7 @@ import {
   LookupResult,
   ReceiveRules,
   ServerConfig,
+  pushSubscribeApi,
   TransferInfo,
   precheckSend,
   putToUrl,
@@ -43,7 +44,7 @@ import {
 } from '../lib/p2p';
 import { removeMyUpload, uploadFile } from '../lib/api';
 import { DecryptError, EncInfo, blobSink, cipherSize, decryptStream, encryptFile, getKeys, sha256Hex } from '../lib/e2ee';
-import { alertIncoming } from '../lib/alerts';
+import { alertIncoming, refreshPush } from '../lib/alerts';
 import { ActivityItem, logActivity } from '../lib/activity';
 
 const SCAN_MAX_BYTES = 64 * 1024 * 1024; // larger files are not hashed in the browser for the virus check
@@ -148,6 +149,7 @@ interface DeviceContextValue {
 }
 
 const DEFAULT_SETTINGS: DeviceSettings = { allowAnyone: true, trusted: [], blocked: [], peers: {}, rules: DEFAULT_RULES, historyOptIn: false, linked: false, nextRenameAt: 0, pubKey: null };
+const FALLBACK_MAX_BYTES = 50 * 1024 * 1024; // the server (Firestore) upload cap
 const BIG_FILE_BYTES = 150 * 1024 * 1024;
 
 const DeviceContext = createContext<DeviceContextValue | null>(null);
@@ -169,6 +171,7 @@ export const DeviceProvider: React.FC<{ children: React.ReactNode }> = ({ childr
   configRef.current = config;
   const settingsRef = useRef<DeviceSettings>(DEFAULT_SETTINGS);
   settingsRef.current = settings;
+  const acceptRef = useRef<((tid: string) => Promise<void>) | null>(null);
   const [connection, setConnection] = useState<ConnectionState>('idle');
   const [connectionError, setConnectionError] = useState<string | null>(null);
   const [incoming, setIncoming] = useState<TransferInfo[]>([]);
@@ -272,6 +275,12 @@ export const DeviceProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         lookalike: payload?.lookalike || undefined,
       };
       setRequests((prev) => [...prev, req]);
+      // Trusted and paired devices are accepted without asking, except when the name looks like someone else's
+      // or one huge file needs the "save as" dialog (browsers only allow that after a tap).
+      const single = files.length === 1 ? files[0].size : 0;
+      if (settingsRef.current.trusted.includes(from.id) && !req.lookalike && !(single > BIG_FILE_BYTES)) {
+        window.setTimeout(() => void acceptRef.current?.(tid), 60);
+      }
     } else if (type === 'cancel') {
       setRequests((prev) => prev.filter((r) => r.id !== tid));
     }
@@ -337,6 +346,7 @@ export const DeviceProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       const sid = await createSession(id);
       sidRef.current = sid;
       openEvents(sid);
+      if (cfg.push) void refreshPush(cfg.push, (sub) => pushSubscribeApi(id, sub));
       await refreshInbox();
     } catch (err) {
       console.warn('Device connection failed:', err);
@@ -528,15 +538,28 @@ export const DeviceProvider: React.FC<{ children: React.ReactNode }> = ({ childr
           const base = useEnc ? 30 : 0;
           const onPct = (pct: number) =>
             update(job.id, { progress: base + Math.round((pct * (90 - base)) / 100), ...trackUpload((blob.size * pct) / 100, blob.size) });
-          if (cfg.r2) {
-            const init = await r2Init(me, { toDeviceId: toId, filename: files[i].name, size: blob.size, enc });
-            await putToUrl(init.url, blob, onPct, () => cancelledGroups.current.has(group));
-            await r2Complete(me, init.uploadId);
-          } else {
+          const viaServer = async () => {
             const toUpload = enc ? new File([blob], 'encrypted.bin', { type: 'application/octet-stream' }) : files[i];
             const up = await uploadFile(toUpload, undefined, onPct);
             await sendTransferViaServer(me, toId, up.document.slug, up.managementToken, { filename: enc ? files[i].name : undefined, enc });
             removeMyUpload(up.document.slug); // now owned by the receiver
+          };
+          if (cfg.r2) {
+            try {
+              const init = await r2Init(me, { toDeviceId: toId, filename: files[i].name, size: blob.size, enc });
+              await putToUrl(init.url, blob, onPct, () => cancelledGroups.current.has(group));
+              await r2Complete(me, init.uploadId);
+            } catch (err: any) {
+              // Big-file storage can be misconfigured (CORS, keys) or down. Rules and limit refusals still stop here;
+              // technical failures fall back to the normal server upload when the file is small enough.
+              const technical = err?.code === 'NETWORK' || err?.code === 'R2_PUT' || err?.status === 0 || err?.status >= 500 || /^R2_/.test(String(err?.code || ''));
+              if (!technical || err?.code === 'ABORTED' || cancelledGroups.current.has(group) || blob.size > FALLBACK_MAX_BYTES) throw err;
+              console.warn('Big-file storage failed, using the server upload instead:', err);
+              update(job.id, { progress: base, notice: 'Sent through the server: big-file storage is unavailable.' });
+              await viaServer();
+            }
+          } else {
+            await viaServer();
           }
           update(job.id, { status: 'done', progress: 100, speed: undefined, eta: undefined });
           logActivity({ dir: 'sent', name: files[i].name, size: files[i].size, peerName: info.name || toId, peerId: toId, mode: 'server', enc: useEnc });
@@ -763,6 +786,8 @@ export const DeviceProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     },
     [registry]
   );
+
+  acceptRef.current = acceptRequest;
 
   const declineRequest = useCallback(async (tid: string) => {
     const req = requestsRef.current.find((r) => r.id === tid);
